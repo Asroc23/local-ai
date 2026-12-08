@@ -2,6 +2,8 @@
 # CONTROLADOR DE LA GUI
 # ==========================================
 
+from threading import RLock
+
 from backend.app import LocalAI
 
 
@@ -9,6 +11,8 @@ class GUIController:
 
     def __init__(self, system_message):
 
+        self._bloqueo_generacion = RLock()
+        self._generacion_activa = None
         self.system_message = system_message
 
         self.local_ai = LocalAI(
@@ -125,7 +129,30 @@ class GUIController:
     # ENVIAR MENSAJE
     # ==========================================
 
-    async def enviar_mensaje(self, prompt):
+    def iniciar_generacion(self, generacion_id, conversation_id):
+        with self._bloqueo_generacion:
+            if self._generacion_activa is not None:
+                raise RuntimeError("Ya hay una generación en curso.")
+            if conversation_id is None or conversation_id != self.conversation_id:
+                raise RuntimeError("La conversación activa cambió.")
+            self._generacion_activa = (generacion_id, conversation_id)
+
+    def finalizar_generacion(self, generacion_id, conversation_id):
+        with self._bloqueo_generacion:
+            if self._generacion_activa == (generacion_id, conversation_id):
+                self._generacion_activa = None
+
+    def _verificar_sin_generacion(self):
+        if self._generacion_activa is not None:
+            raise RuntimeError("Hay una generación en curso.")
+
+    async def enviar_mensaje(self, prompt, generacion_id, conversation_id):
+
+        with self._bloqueo_generacion:
+            if self._generacion_activa != (generacion_id, conversation_id):
+                raise RuntimeError("La generación no está activa.")
+            if self.conversation_id != conversation_id:
+                raise RuntimeError("La conversación activa cambió.")
 
         prompt = prompt.strip()
 
@@ -141,7 +168,7 @@ class GUIController:
         # ==========================================
 
         self.conversation.guardar_mensaje(
-            self.conversation_id,
+            conversation_id,
             "user",
             prompt
         )
@@ -242,7 +269,7 @@ class GUIController:
         # ==========================================
 
         self.conversation.guardar_mensaje(
-            self.conversation_id,
+            conversation_id,
             "assistant",
             respuesta_completa
         )
@@ -254,7 +281,7 @@ class GUIController:
         if primer_mensaje:
 
             self.generar_titulo_automatico(
-                self.conversation_id,
+                conversation_id,
                 prompt
             )
 
@@ -287,13 +314,13 @@ class GUIController:
 
         mensajes_totales = (
             self.memory_service.contar_mensajes_conversacion(
-                self.conversation_id
+                conversation_id
             )
         )
 
         ultimo_resumen = (
             self.summary_service.obtener_ultimo_resumen(
-                self.conversation_id
+                conversation_id
             )
         )
 
@@ -304,7 +331,7 @@ class GUIController:
 
             self.messages = (
                 await self.summary_service.generar_resumen(
-                    self.conversation_id,
+                    conversation_id,
                     self.messages
                 )
             )
@@ -321,7 +348,11 @@ class GUIController:
     # ==========================================
 
     def nueva_conversacion(self):
+        with self._bloqueo_generacion:
+            self._verificar_sin_generacion()
+            return self._nueva_conversacion()
 
+    def _nueva_conversacion(self):
         self.conversation_id = (
             self.command_service.crear_conversacion()
         )
@@ -340,9 +371,9 @@ class GUIController:
         conversation_id
     ):
 
-        return self.command_service.borrar_conversacion(
-            conversation_id
-        )
+        with self._bloqueo_generacion:
+            self._verificar_sin_generacion()
+            return self.command_service.borrar_conversacion(conversation_id)
 
     # ==========================================
     # RENOMBRAR CONVERSACIÓN
@@ -388,6 +419,12 @@ class GUIController:
     # ==========================================
 
     def abrir_conversacion(self, conversation_id):
+
+        with self._bloqueo_generacion:
+            self._verificar_sin_generacion()
+            return self._abrir_conversacion(conversation_id)
+
+    def _abrir_conversacion(self, conversation_id):
 
         resultado = (
             self.command_service.abrir_conversacion(
@@ -496,6 +533,12 @@ class GUIController:
     # ==========================================
 
     def adjuntar_pdf(self, ruta):
+
+        with self._bloqueo_generacion:
+            self._verificar_sin_generacion()
+            return self._adjuntar_pdf(ruta)
+
+    def _adjuntar_pdf(self, ruta):
 
         import os
 

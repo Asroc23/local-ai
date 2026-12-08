@@ -3,6 +3,7 @@
 # ==========================================
 
 import asyncio
+from uuid import uuid4
 
 from PySide6.QtCore import (
     QThread,
@@ -57,20 +58,23 @@ SYSTEM_MESSAGE = {
 
 class ChatWorker(QThread):
 
-    fragmento = Signal(str)
-    terminado = Signal()
-    error = Signal(str)
+    fragmento = Signal(str, object, str)
 
     def __init__(
         self,
         controller,
-        prompt
+        prompt,
+        generacion_id,
+        conversation_id
     ):
 
         super().__init__()
 
         self.controller = controller
         self.prompt = prompt
+        self.generacion_id = generacion_id
+        self.conversation_id = conversation_id
+        self.error_mensaje = None
 
     def run(self):
 
@@ -80,21 +84,16 @@ class ChatWorker(QThread):
 
                 async for texto in (
                     self.controller.enviar_mensaje(
-                        self.prompt
+                        self.prompt, self.generacion_id, self.conversation_id
                     )
                 ):
 
                     self.fragmento.emit(
-                        texto
+                        self.generacion_id, self.conversation_id, texto
                     )
 
-                self.terminado.emit()
-
             except Exception as e:
-
-                self.error.emit(
-                    str(e)
-                )
+                self.error_mensaje = str(e)
 
         try:
 
@@ -104,9 +103,7 @@ class ChatWorker(QThread):
 
         except Exception as e:
 
-            self.error.emit(
-                str(e)
-            )
+            self.error_mensaje = str(e)
 
 
 # ==========================================
@@ -137,6 +134,8 @@ class MainWindow(QMainWindow):
         )
 
         self.worker = None
+        self._generacion_activa = None
+        self._estado_controles_generacion = None
 
         # ==========================================
         # STREAMING SUAVE
@@ -707,6 +706,9 @@ class MainWindow(QMainWindow):
 
     def enviar_mensaje(self):
 
+        if self._generacion_activa is not None:
+            return
+
         if self.controller.conversation_id is None:
 
             QMessageBox.information(
@@ -730,6 +732,16 @@ class MainWindow(QMainWindow):
         if not prompt:
 
             return
+
+        generacion_id = uuid4().hex
+        conversation_id = self.controller.conversation_id
+        try:
+            self.controller.iniciar_generacion(generacion_id, conversation_id)
+        except Exception as e:
+            self.mostrar_error(str(e))
+            return
+        self._generacion_activa = (generacion_id, conversation_id)
+        self._bloquear_controles_generacion()
 
         # ==========================================
         # LIMPIAR ENTRADA
@@ -772,40 +784,38 @@ class MainWindow(QMainWindow):
         # DESACTIVAR BOTÓN
         # ==========================================
 
-        self.boton_enviar.setEnabled(
-            False
-        )
-
         # ==========================================
         # CREAR WORKER
         # ==========================================
 
-        self.worker = ChatWorker(
-            self.controller,
-            prompt
-        )
-
-        self.worker.fragmento.connect(
-            self.mostrar_fragmento
-        )
-
-        self.worker.terminado.connect(
-            self.generacion_terminada
-        )
-
-        self.worker.error.connect(
-            self.mostrar_error
-        )
-
-        self._timer_streaming.start()
-        self.worker.start()
+        try:
+            self.worker = ChatWorker(
+                self.controller,
+                prompt,
+                generacion_id,
+                conversation_id
+            )
+            self.worker.fragmento.connect(self.mostrar_fragmento)
+            self.worker.finished.connect(self._worker_finalizado)
+            self._timer_streaming.start()
+            self.worker.start()
+        except Exception as e:
+            self._timer_streaming.stop()
+            self.controller.finalizar_generacion(generacion_id, conversation_id)
+            self._generacion_activa = None
+            self.worker = None
+            self._restaurar_controles_generacion()
+            self.mostrar_error(str(e))
 
     # ==========================================
     # STREAMING SUAVE
     # ==========================================
 
-    def mostrar_fragmento(self, texto):
+    def mostrar_fragmento(self, generacion_id, conversation_id, texto):
         """Recibe fragmentos sin redibujar la interfaz."""
+
+        if self._generacion_activa != (generacion_id, conversation_id):
+            return
 
         self._fragmentos_pendientes.append(texto)
         self._texto_respuesta += texto
@@ -858,7 +868,6 @@ class MainWindow(QMainWindow):
         if self.memory_window is not None:
             self.memory_window.cargar_memorias()
 
-        self.boton_enviar.setEnabled(True)
         self.entrada.setFocus()
 
         # Mantener visible el final de la respuesta.
@@ -877,14 +886,6 @@ class MainWindow(QMainWindow):
         mensaje
     ):
 
-        self._timer_streaming.stop()
-        self.actualizar_streaming()
-
-        if hasattr(self, "burbuja_ia"):
-            self.burbuja_ia.actualizar_contenido(
-                self._texto_respuesta
-            )
-
         burbuja_error = ChatBubble(
             f"⚠️ Error: {mensaje}",
             "assistant"
@@ -895,17 +896,61 @@ class MainWindow(QMainWindow):
             burbuja_error
         )
 
-        self.boton_enviar.setEnabled(
-            True
-        )
-
         self.entrada.setFocus()
+
+    def _bloquear_controles_generacion(self):
+        controles = (self.boton_enviar, self.entrada, self.boton_nueva,
+                     self.historial, self.boton_eliminar, self.boton_archivo)
+        self._estado_controles_generacion = [(c, c.isEnabled()) for c in controles]
+        for control in controles:
+            control.setEnabled(False)
+
+    def _restaurar_controles_generacion(self):
+        for control, habilitado in self._estado_controles_generacion or []:
+            control.setEnabled(habilitado)
+        self._estado_controles_generacion = None
+
+    def _worker_finalizado(self):
+        worker = self.sender()
+        if worker is None:
+            return
+        identidad = (worker.generacion_id, worker.conversation_id)
+        if worker is not self.worker or identidad != self._generacion_activa:
+            return
+        try:
+            if worker.error_mensaje is None:
+                self.generacion_terminada()
+            else:
+                self._timer_streaming.stop()
+                self.actualizar_streaming()
+                self.burbuja_ia.actualizar_contenido(self._texto_respuesta)
+                self.mostrar_error(worker.error_mensaje)
+        finally:
+            self._timer_streaming.stop()
+            self.controller.finalizar_generacion(*identidad)
+            self._generacion_activa = None
+            self.worker = None
+            self._restaurar_controles_generacion()
+            worker.deleteLater()
+
+    def closeEvent(self, event):
+        if self._generacion_activa is not None:
+            event.ignore()
+            QMessageBox.information(
+                self, "Generación en curso",
+                "Espera a que termine la respuesta antes de cerrar Local AI."
+            )
+            return
+        super().closeEvent(event)
 
     # ==========================================
     # NUEVA CONVERSACIÓN
     # ==========================================
 
     def nueva_conversacion(self):
+
+        if self._generacion_activa is not None:
+            return
 
         self.controller.limpiar_documento()
 
@@ -1044,6 +1089,9 @@ class MainWindow(QMainWindow):
         self,
         item
     ):
+
+        if self._generacion_activa is not None:
+            return
 
         try:
 
@@ -1215,6 +1263,9 @@ class MainWindow(QMainWindow):
     # ==========================================
 
     def eliminar_conversacion(self):
+
+        if self._generacion_activa is not None:
+            return
 
         item = self.historial.currentItem()
 
@@ -1427,6 +1478,9 @@ class MainWindow(QMainWindow):
     # ==========================================
 
     def adjuntar_archivo(self):
+
+        if self._generacion_activa is not None:
+            return
 
         ruta, _ = QFileDialog.getOpenFileName(
             self,
