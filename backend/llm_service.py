@@ -1,3 +1,5 @@
+from contextlib import aclosing
+
 # ==========================================
 # LLM SERVICE
 # ==========================================
@@ -22,12 +24,9 @@ class LLMService:
         temperature=0.7
     ):
 
-        async for fragmento in self.client.chat_stream(
-            messages,
-            temperature
-        ):
-
-            yield fragmento
+        async with aclosing(self.client.chat_stream(messages, temperature)) as flujo:
+            async for fragmento in flujo:
+                yield fragmento
 
     # ==========================================
     # ESTADÍSTICAS DE USO

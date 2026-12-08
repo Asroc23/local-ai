@@ -3,9 +3,11 @@
 # ==========================================
 
 from threading import RLock
+from contextlib import aclosing
 
 from backend.app import LocalAI
 from gui import performance
+from backend.generation_control import CONTROL_ACTUAL
 
 
 class GUIController:
@@ -251,14 +253,17 @@ class GUIController:
 
         performance.marca(generacion_id, "inicio_recepcion")
         try:
-            async for fragmento in self.llm_service.chat_stream(
-                mensajes_para_modelo
-            ):
-                performance.fragmento(generacion_id, len(fragmento))
-                respuesta_completa += fragmento
-                yield fragmento
+            async with aclosing(self.llm_service.chat_stream(mensajes_para_modelo)) as flujo:
+                async for fragmento in flujo:
+                    performance.fragmento(generacion_id, len(fragmento))
+                    respuesta_completa += fragmento
+                    yield fragmento
         finally:
             performance.marca(generacion_id, "fin_recepcion")
+
+        control = CONTROL_ACTUAL.get()
+        if control is not None:
+            control.confirmar_recepcion()
 
         # ==========================================
         # VERIFICAR RESPUESTA
@@ -278,6 +283,8 @@ class GUIController:
                 "assistant",
                 respuesta_completa
             )
+        if control is not None:
+            control.marcar_persistida()
 
         # ==========================================
         # TÍTULO AUTOMÁTICO

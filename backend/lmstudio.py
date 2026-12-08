@@ -3,6 +3,7 @@ import json
 import httpx
 
 from dotenv import load_dotenv
+from backend.generation_control import CONTROL_ACTUAL
 
 
 # ==========================================================
@@ -248,6 +249,8 @@ class LMStudioClient:
                     # Leer streaming
                     # --------------------------------------------------
 
+                    fin_valido = False
+                    motivo_final = False
                     async for line in response.aiter_lines():
 
                         # Ignorar líneas vacías
@@ -255,17 +258,25 @@ class LMStudioClient:
                             continue
 
                         # LM Studio utiliza Server-Sent Events
-                        if not line.startswith("data: "):
+                        if not line.startswith("data:"):
                             continue
 
                         # Eliminar "data: "
-                        data_line = line[6:]
+                        data_line = line[5:]
+                        if data_line.startswith(" "):
+                            data_line = data_line[1:]
+                        if not data_line:
+                            continue
 
                         # --------------------------------------------------
                         # Fin del streaming
                         # --------------------------------------------------
 
                         if data_line == "[DONE]":
+                            fin_valido = True
+                            control = CONTROL_ACTUAL.get()
+                            if control is not None:
+                                control.confirmar_recepcion()
                             break
 
                         # --------------------------------------------------
@@ -278,9 +289,13 @@ class LMStudioClient:
                                 data_line
                             )
 
-                        except json.JSONDecodeError:
+                        except json.JSONDecodeError as e:
+                            raise LMStudioError("Evento SSE con JSON inválido.") from e
 
-                            continue
+                        if not isinstance(chunk, dict):
+                            raise LMStudioError("Evento SSE con estructura inválida.")
+                        if chunk.get("error") is not None:
+                            raise LMStudioError("El servidor devolvió un error en el flujo SSE.")
 
                         # --------------------------------------------------
                         # Obtener estadísticas
@@ -303,8 +318,18 @@ class LMStudioClient:
                             []
                         )
 
+                        if not isinstance(choices, list):
+                            raise LMStudioError("Evento SSE con opciones inválidas.")
                         if not choices:
                             continue
+
+                        if not isinstance(choices[0], dict):
+                            raise LMStudioError("Evento SSE con opción inválida.")
+                        motivo = choices[0].get("finish_reason")
+                        if motivo is not None:
+                            if not isinstance(motivo, str) or not motivo:
+                                raise LMStudioError("Evento SSE con finalización inválida.")
+                            motivo_final = True
 
                         # --------------------------------------------------
                         # Obtener delta
@@ -314,6 +339,8 @@ class LMStudioClient:
                             "delta",
                             {}
                         )
+                        if not isinstance(delta, dict):
+                            raise LMStudioError("Evento SSE con fragmento inválido.")
 
                         # --------------------------------------------------
                         # Obtener contenido
@@ -324,8 +351,16 @@ class LMStudioClient:
                         )
 
                         if content:
-
+                            if not isinstance(content, str):
+                                raise LMStudioError("Evento SSE con contenido inválido.")
                             yield content
+
+                    if not fin_valido:
+                        if not motivo_final:
+                            raise LMStudioError("El flujo SSE terminó antes de confirmar la respuesta.")
+                        control = CONTROL_ACTUAL.get()
+                        if control is not None:
+                            control.confirmar_recepcion()
 
         except httpx.ConnectError as e:
 

@@ -3,6 +3,7 @@
 # ==========================================
 
 import asyncio
+from contextlib import aclosing
 from uuid import uuid4
 
 from PySide6.QtCore import (
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from gui.controller import GUIController
 from gui import performance
+from backend.generation_control import CONTROL_ACTUAL, ControlRecepcion, ResultadoGeneracion
 from gui.memory_window import MemoryWindow
 from gui.chat_bubble import ChatBubble
 from gui.empty_state import EmptyState
@@ -89,27 +91,46 @@ class ChatWorker(QThread):
         self.generacion_id = generacion_id
         self.conversation_id = conversation_id
         self.error_mensaje = None
+        self.resultado = None
+        self._fragmentos_recibidos = []
+        self._control_recepcion = ControlRecepcion(generacion_id, conversation_id)
+
+    def solicitar_cancelacion(self, generacion_id, conversation_id):
+        return self._control_recepcion.solicitar(generacion_id, conversation_id)
 
     def run(self):
 
         performance.marca(self.generacion_id, "inicio_worker")
 
+        async def consumir():
+            async with aclosing(self.controller.enviar_mensaje(
+                self.prompt, self.generacion_id, self.conversation_id
+            )) as flujo:
+                async for texto in flujo:
+                    self._fragmentos_recibidos.append(texto)
+                    self.fragmento.emit(self.generacion_id, self.conversation_id, texto)
+
         async def ejecutar():
-
+            token = CONTROL_ACTUAL.set(self._control_recepcion)
+            estado = "error"
             try:
-
-                async for texto in (
-                    self.controller.enviar_mensaje(
-                        self.prompt, self.generacion_id, self.conversation_id
-                    )
-                ):
-
-                    self.fragmento.emit(
-                        self.generacion_id, self.conversation_id, texto
-                    )
-
-            except Exception as e:
-                self.error_mensaje = str(e)
+                tarea = asyncio.create_task(consumir())
+                self._control_recepcion.publicar(asyncio.get_running_loop(), tarea)
+                try:
+                    await tarea
+                    estado = "completa"
+                except asyncio.CancelledError:
+                    estado = "cancelada"
+                except Exception as e:
+                    self.error_mensaje = str(e)
+                    estado = "completa" if self._control_recepcion.persistida else "error"
+            finally:
+                self._control_recepcion.cerrar()
+                CONTROL_ACTUAL.reset(token)
+                self.resultado = ResultadoGeneracion(
+                    self.generacion_id, self.conversation_id, estado,
+                    "".join(self._fragmentos_recibidos), self.error_mensaje
+                )
 
         try:
 
@@ -120,7 +141,12 @@ class ChatWorker(QThread):
         except Exception as e:
 
             self.error_mensaje = str(e)
+            self.resultado = ResultadoGeneracion(
+                self.generacion_id, self.conversation_id, "error",
+                "".join(self._fragmentos_recibidos), self.error_mensaje
+            )
         finally:
+            self._control_recepcion.cerrar()
             performance.marca(self.generacion_id, "fin_worker")
 
 
@@ -1088,6 +1114,11 @@ class MainWindow(QMainWindow):
         identidad = (worker.generacion_id, worker.conversation_id)
         if worker is not self.worker or identidad != self._generacion_activa:
             return
+        resultado = getattr(worker, "resultado", None)
+        if resultado is not None and (resultado.generacion_id, resultado.conversation_id) == identidad:
+            # El worker conserva incluso fragmentos aún pendientes en la cola Qt.
+            self._texto_respuesta = resultado.texto
+            self._fragmentos_pendientes.clear()
         try:
             if worker.error_mensaje is None:
                 self.generacion_terminada()
@@ -1106,7 +1137,8 @@ class MainWindow(QMainWindow):
             self._generacion_activa = None
             self.worker = None
             self._restaurar_controles_generacion()
-            estado = "ok" if worker.error_mensaje is None else "error"
+            estado = ("cancelada" if resultado is not None and resultado.estado == "cancelada"
+                      else "ok" if worker.error_mensaje is None else "error")
             QTimer.singleShot(100, lambda: performance.emitir(identidad[0], estado))
             worker.deleteLater()
 
