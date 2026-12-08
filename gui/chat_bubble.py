@@ -24,7 +24,57 @@ from PySide6.QtWidgets import (
 )
 
 
+def identificar_bloques_codigo(texto):
+    """Devuelve las posiciones de bloques completos y del último abierto.
+
+    Las posiciones apuntan al texto original para conservar sus saltos de línea.
+    """
+    lineas = texto.splitlines(keepends=True)
+    posicion = 0
+    apertura = None
+
+    for linea in lineas:
+        cuerpo = linea.rstrip("\r\n")
+        if apertura is None:
+            coincidencia = re.fullmatch(r" {0,3}(`{3,})([^`]*)", cuerpo)
+            if coincidencia and len(linea) > len(cuerpo):
+                apertura = (posicion, posicion + len(linea),
+                            len(coincidencia.group(1)),
+                            coincidencia.group(2).strip())
+        else:
+            cierre = re.fullmatch(r" {0,3}(`{3,})[ \t]*", cuerpo)
+            if cierre and len(cierre.group(1)) >= apertura[2]:
+                yield (*apertura, posicion, posicion + len(linea))
+                apertura = None
+        posicion += len(linea)
+
+    if apertura is not None:
+        yield (*apertura, None, len(texto))
+
+
 def normalizar_tablas_markdown(texto):
+    """Normaliza tablas sin modificar el contenido de bloques literales."""
+    partes = []
+    posicion = 0
+    for inicio, inicio_codigo, _, etiqueta, fin_codigo, fin in identificar_bloques_codigo(texto):
+        partes.append(_normalizar_tablas_texto(texto[posicion:inicio]))
+        bloque = texto[inicio:fin]
+        if fin_codigo is not None and etiqueta.lower() in ("", "markdown", "md", "text"):
+            codigo = texto[inicio_codigo:fin_codigo]
+            normalizado = _normalizar_tablas_texto(codigo)
+            if re.search(r"(?m)^\| .+ \|\r?$", normalizado) and re.search(
+                r"(?m)^\|\s*:?-{3,}:?\s*\|", normalizado
+            ):
+                bloque = normalizado
+                if fin < len(texto) and not bloque.endswith("\n"):
+                    bloque += "\n"
+        partes.append(bloque)
+        posicion = fin
+    partes.append(_normalizar_tablas_texto(texto[posicion:]))
+    return "".join(partes)
+
+
+def _normalizar_tablas_texto(texto):
     lineas = texto.splitlines()
     resultado = []
     i = 0
@@ -48,43 +98,6 @@ def normalizar_tablas_markdown(texto):
 
     while i < len(lineas):
         linea = lineas[i].strip()
-
-        # Detectar bloques de código que contienen tablas Markdown.
-        if linea.startswith("```"):
-            inicio_bloque = i
-            etiqueta = linea[3:].strip().lower()
-
-            j = i + 1
-
-            while (
-                j < len(lineas)
-                and not lineas[j].strip().startswith("```")
-            ):
-                j += 1
-
-            if j < len(lineas):
-                contenido_bloque = lineas[i + 1:j]
-
-                contiene_tabla = any(
-                    k + 1 < len(contenido_bloque)
-                    and "|" in contenido_bloque[k]
-                    and es_separador(
-                        contenido_bloque[k + 1]
-                    )
-                    for k in range(len(contenido_bloque))
-                )
-
-                if contiene_tabla and etiqueta in (
-                    "", "markdown", "md", "text"
-                ):
-                    lineas = (
-                        lineas[:inicio_bloque]
-                        + contenido_bloque
-                        + lineas[j + 1:]
-                    )
-
-                    i = inicio_bloque
-                    continue
 
         # Detectar un encabezado seguido de su separador.
         if (
@@ -129,7 +142,10 @@ def normalizar_tablas_markdown(texto):
         resultado.append(lineas[i])
         i += 1
 
-    return "\n".join(resultado)
+    resultado = "\n".join(resultado)
+    if texto.endswith("\n") and not resultado.endswith("\n"):
+        resultado += "\n"
+    return resultado
 
 class BloqueCodigo(QFrame):
 
@@ -484,17 +500,12 @@ class MensajeMarkdown(QWidget):
         fragmentos_html = []
         posicion = 0
 
-        # Detectar bloques Markdown delimitados por tres
-        # acentos graves, conservando el código original.
-        patron = re.compile(
-            r"```([^\n`]*)\n(.*?)```",
-            re.DOTALL
-        )
-
-        for coincidencia in patron.finditer(contenido):
+        for inicio, inicio_codigo, _, etiqueta, fin_codigo, fin in identificar_bloques_codigo(contenido):
+            if fin_codigo is None:
+                break
 
             texto_anterior = contenido[
-                posicion:coincidencia.start()
+                posicion:inicio
             ]
 
             html_texto = self.crear_fragmento_texto(
@@ -505,11 +516,11 @@ class MensajeMarkdown(QWidget):
                 fragmentos_html.append(html_texto)
 
             lenguaje = (
-                coincidencia.group(1).strip()
+                etiqueta
                 or "Código"
             )
 
-            codigo = coincidencia.group(2)
+            codigo = contenido[inicio_codigo:fin_codigo]
 
             # Crear un widget independiente para este bloque.
             bloque = BloqueCodigo(
@@ -536,7 +547,7 @@ class MensajeMarkdown(QWidget):
                 + '</code></pre>'
             )
 
-            posicion = coincidencia.end()
+            posicion = fin
 
         # Procesar el texto que aparece después del último bloque.
         texto_final = contenido[posicion:]
