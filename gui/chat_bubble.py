@@ -7,6 +7,7 @@ import re
 import markdown
 import html as html_lib
 from html.parser import HTMLParser
+from gui import performance
 
 from PySide6.QtCore import Qt, QTimer, QMimeData
 from PySide6.QtGui import QPixmap, QTextDocument, QTextCursor
@@ -423,6 +424,7 @@ class MensajeMarkdown(QWidget):
         super().__init__(parent)
 
         self.html_renderizado = ""
+        self._perf_generacion = None
         self.bloques_codigo = []
         self.bloques_tabla = []
         self.temporizador_ajuste = QTimer(self)
@@ -559,16 +561,16 @@ class MensajeMarkdown(QWidget):
         if not contenido.strip():
             return ""
 
-        html = markdown.markdown(
-            contenido,
-            extensions=[
-                "tables",
-                "fenced_code",
-                "nl2br",
-            ],
-        )
-
-        html = self.formatear_tablas(html)
+        with performance.medir(self._perf_generacion, "markdown_html_ms"):
+            html = markdown.markdown(
+                contenido,
+                extensions=[
+                    "tables",
+                    "fenced_code",
+                    "nl2br",
+                ],
+            )
+            html = self.formatear_tablas(html)
 
         # Separar las tablas una vez convertido Markdown, sin duplicar HTML.
         posicion = 0
@@ -576,9 +578,10 @@ class MensajeMarkdown(QWidget):
             r"<table\b[^>]*>.*?</table>", html, flags=re.IGNORECASE | re.DOTALL
         ):
             self._crear_navegador_html(html[posicion:coincidencia.start()])
-            bloque = BloqueTabla(coincidencia.group(0), self)
-            self.bloques_tabla.append(bloque)
-            self.layout_contenido.addWidget(bloque)
+            with performance.medir(self._perf_generacion, "widgets_tabla_ms"):
+                bloque = BloqueTabla(coincidencia.group(0), self)
+                self.bloques_tabla.append(bloque)
+                self.layout_contenido.addWidget(bloque)
             posicion = coincidencia.end()
         self._crear_navegador_html(html[posicion:])
         self.temporizador_ajuste.start(0)
@@ -588,6 +591,10 @@ class MensajeMarkdown(QWidget):
     def _crear_navegador_html(self, html):
         if not html.strip():
             return
+        with performance.medir(self._perf_generacion, "widgets_texto_ms"):
+            self._crear_navegador_html_medido(html)
+
+    def _crear_navegador_html_medido(self, html):
         navegador = QTextBrowser(self)
         navegador.setReadOnly(True)
         navegador.setOpenExternalLinks(False)
@@ -628,26 +635,32 @@ class MensajeMarkdown(QWidget):
         self.temporizador_ajuste.start(0)
 
     def ajustar_todos_fragmentos(self):
+        generacion_id = self._perf_generacion
+        with performance.medir(generacion_id, "primer_ajuste_ms"):
+            for indice in range(self.layout_contenido.count()):
+                elemento = self.layout_contenido.itemAt(indice)
+                widget = elemento.widget()
 
-        for indice in range(self.layout_contenido.count()):
-            elemento = self.layout_contenido.itemAt(indice)
-            widget = elemento.widget()
-
-            if isinstance(widget, QTextBrowser):
-                self.ajustar_fragmento(widget)
+                if isinstance(widget, QTextBrowser):
+                    self.ajustar_fragmento(widget)
+        if generacion_id is not None:
+            performance.marca(generacion_id, "primer_ajuste")
+            self._perf_generacion = None
 
     def establecer_markdown(self, contenido):
 
-        contenido = normalizar_tablas_markdown(
-            contenido
-        )
+        generacion_id = self._perf_generacion
+        with performance.medir(generacion_id, "normalizacion_tablas_ms"):
+            contenido = normalizar_tablas_markdown(contenido)
 
         self.limpiar_contenido()
 
         fragmentos_html = []
         posicion = 0
 
-        for inicio, inicio_codigo, _, etiqueta, fin_codigo, fin in identificar_bloques_codigo(contenido):
+        with performance.medir(generacion_id, "separacion_codigo_ms"):
+            bloques = list(identificar_bloques_codigo(contenido))
+        for inicio, inicio_codigo, _, etiqueta, fin_codigo, fin in bloques:
             if fin_codigo is None:
                 break
 
@@ -670,15 +683,14 @@ class MensajeMarkdown(QWidget):
             codigo = contenido[inicio_codigo:fin_codigo]
 
             # Crear un widget independiente para este bloque.
-            bloque = BloqueCodigo(
-                codigo=codigo,
-                lenguaje=lenguaje,
-                parent=self
-            )
-
-            self.bloques_codigo.append(bloque)
-
-            self.layout_contenido.addWidget(bloque)
+            with performance.medir(generacion_id, "widgets_codigo_ms"):
+                bloque = BloqueCodigo(
+                    codigo=codigo,
+                    lenguaje=lenguaje,
+                    parent=self
+                )
+                self.bloques_codigo.append(bloque)
+                self.layout_contenido.addWidget(bloque)
 
             # Mantener una representación HTML para que las
             # funciones existentes puedan detectar el código.
@@ -709,6 +721,8 @@ class MensajeMarkdown(QWidget):
         self.html_renderizado = "\n".join(
             fragmentos_html
         )
+        performance.valor(generacion_id, "bloques_codigo", len(self.bloques_codigo))
+        performance.valor(generacion_id, "tablas", len(self.bloques_tabla))
 
         self.temporizador_ajuste.start(0)
 

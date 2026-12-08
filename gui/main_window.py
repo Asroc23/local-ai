@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui.controller import GUIController
+from gui import performance
 from gui.memory_window import MemoryWindow
 from gui.chat_bubble import ChatBubble
 from gui.empty_state import EmptyState
@@ -78,6 +79,8 @@ class ChatWorker(QThread):
 
     def run(self):
 
+        performance.marca(self.generacion_id, "inicio_worker")
+
         async def ejecutar():
 
             try:
@@ -104,6 +107,8 @@ class ChatWorker(QThread):
         except Exception as e:
 
             self.error_mensaje = str(e)
+        finally:
+            performance.marca(self.generacion_id, "fin_worker")
 
 
 # ==========================================
@@ -735,9 +740,11 @@ class MainWindow(QMainWindow):
 
         generacion_id = uuid4().hex
         conversation_id = self.controller.conversation_id
+        performance.iniciar(generacion_id)
         try:
             self.controller.iniciar_generacion(generacion_id, conversation_id)
         except Exception as e:
+            performance.emitir(generacion_id, "error_inicio")
             self.mostrar_error(str(e))
             return
         self._generacion_activa = (generacion_id, conversation_id)
@@ -805,6 +812,7 @@ class MainWindow(QMainWindow):
             self._generacion_activa = None
             self.worker = None
             self._restaurar_controles_generacion()
+            performance.emitir(generacion_id, "error_inicio")
             self.mostrar_error(str(e))
 
     # ==========================================
@@ -857,9 +865,12 @@ class MainWindow(QMainWindow):
         self.actualizar_streaming()
 
         # Aplicar el formato Markdown definitivo una sola vez.
-        self.burbuja_ia.actualizar_contenido(
-            self._texto_respuesta
-        )
+        generacion_id = self._generacion_activa[0]
+        self.burbuja_ia.mensaje._perf_generacion = generacion_id
+        with performance.medir(generacion_id, "render_final_ms"):
+            self.burbuja_ia.actualizar_contenido(
+                self._texto_respuesta
+            )
 
         self.cargar_conversaciones()
 
@@ -923,7 +934,9 @@ class MainWindow(QMainWindow):
             else:
                 self._timer_streaming.stop()
                 self.actualizar_streaming()
-                self.burbuja_ia.actualizar_contenido(self._texto_respuesta)
+                self.burbuja_ia.mensaje._perf_generacion = identidad[0]
+                with performance.medir(identidad[0], "render_final_ms"):
+                    self.burbuja_ia.actualizar_contenido(self._texto_respuesta)
                 self.mostrar_error(worker.error_mensaje)
         finally:
             self._timer_streaming.stop()
@@ -931,6 +944,8 @@ class MainWindow(QMainWindow):
             self._generacion_activa = None
             self.worker = None
             self._restaurar_controles_generacion()
+            estado = "ok" if worker.error_mensaje is None else "error"
+            QTimer.singleShot(100, lambda: performance.emitir(identidad[0], estado))
             worker.deleteLater()
 
     def closeEvent(self, event):

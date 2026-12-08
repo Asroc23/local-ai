@@ -5,6 +5,7 @@
 from threading import RLock
 
 from backend.app import LocalAI
+from gui import performance
 
 
 class GUIController:
@@ -248,13 +249,16 @@ class GUIController:
 
         respuesta_completa = ""
 
-        async for fragmento in self.llm_service.chat_stream(
-            mensajes_para_modelo
-        ):
-
-            respuesta_completa += fragmento
-
-            yield fragmento
+        performance.marca(generacion_id, "inicio_recepcion")
+        try:
+            async for fragmento in self.llm_service.chat_stream(
+                mensajes_para_modelo
+            ):
+                performance.fragmento(generacion_id, len(fragmento))
+                respuesta_completa += fragmento
+                yield fragmento
+        finally:
+            performance.marca(generacion_id, "fin_recepcion")
 
         # ==========================================
         # VERIFICAR RESPUESTA
@@ -268,11 +272,12 @@ class GUIController:
         # GUARDAR RESPUESTA
         # ==========================================
 
-        self.conversation.guardar_mensaje(
-            conversation_id,
-            "assistant",
-            respuesta_completa
-        )
+        with performance.medir(generacion_id, "persistencia_respuesta_ms"):
+            self.conversation.guardar_mensaje(
+                conversation_id,
+                "assistant",
+                respuesta_completa
+            )
 
         # ==========================================
         # TÍTULO AUTOMÁTICO
@@ -298,15 +303,15 @@ class GUIController:
         # MEMORIA AUTOMÁTICA
         # ==========================================
 
-        resultado_memoria = (
-            await self.memory_extractor.analizar(
-                prompt
+        with performance.medir(generacion_id, "memoria_ms"):
+            resultado_memoria = (
+                await self.memory_extractor.analizar(
+                    prompt
+                )
             )
-        )
-
-        self.memory_service.guardar_memoria_automatica(
-            resultado_memoria
-        )
+            self.memory_service.guardar_memoria_automatica(
+                resultado_memoria
+            )
 
         # ==========================================
         # RESUMEN
@@ -329,12 +334,13 @@ class GUIController:
             and mensajes_totales - ultimo_resumen >= 20
         ):
 
-            self.messages = (
-                await self.summary_service.generar_resumen(
-                    conversation_id,
-                    self.messages
+            with performance.medir(generacion_id, "resumen_ms"):
+                self.messages = (
+                    await self.summary_service.generar_resumen(
+                        conversation_id,
+                        self.messages
+                    )
                 )
-            )
     # ==========================================
     # LISTAR CONVERSACIONES
     # ==========================================
