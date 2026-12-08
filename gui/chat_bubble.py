@@ -6,6 +6,7 @@
 import re
 import markdown
 import html as html_lib
+from html.parser import HTMLParser
 
 from PySide6.QtCore import Qt, QTimer, QMimeData
 from PySide6.QtGui import QPixmap, QTextDocument, QTextCursor
@@ -74,73 +75,115 @@ def normalizar_tablas_markdown(texto):
     return "".join(partes)
 
 
+def _separar_celdas_tabla(linea):
+    """Divide únicamente en barras que no están escapadas ni dentro de código."""
+    texto = linea.strip()
+    celdas = []
+    inicio = 0
+    i = 0
+    codigo = 0
+    separadores = []
+    while i < len(texto):
+        if texto[i] == "\\":
+            i += 2
+            continue
+        if texto[i] == "`":
+            fin = i
+            while fin < len(texto) and texto[fin] == "`":
+                fin += 1
+            longitud = fin - i
+            if codigo == 0:
+                # Una apertura sin cierre se conserva como texto literal.
+                cierre = re.search(r"(?<!`)`{" + str(longitud) + r"}(?!`)", texto[fin:])
+                if cierre:
+                    codigo = longitud
+            elif codigo == longitud:
+                codigo = 0
+            i = fin
+            continue
+        if texto[i] == "|" and not codigo:
+            separadores.append(i)
+        i += 1
+
+    if not separadores:
+        return None
+    for posicion in separadores:
+        celdas.append(texto[inicio:posicion].strip())
+        inicio = posicion + 1
+    celdas.append(texto[inicio:].strip())
+    if separadores[0] == 0:
+        celdas.pop(0)
+    if separadores[-1] == len(texto) - 1:
+        celdas.pop()
+    return celdas
+
+
 def _normalizar_tablas_texto(texto):
     lineas = texto.splitlines()
     resultado = []
     i = 0
 
-    def separar_celdas(linea):
-        return [
-            celda.strip()
-            for celda in linea.strip().strip("|").split("|")
-        ]
-
-    def es_separador(linea):
-        celdas = separar_celdas(linea)
-
-        return (
-            len(celdas) >= 2
-            and all(
-                re.fullmatch(r":?-{3,}:?", celda)
-                for celda in celdas
-            )
-        )
-
     while i < len(lineas):
-        linea = lineas[i].strip()
+        separador = (_separar_celdas_tabla(lineas[i + 1])
+                     if i + 1 < len(lineas) else None)
+        es_separador = (separador is not None and len(separador) >= 2
+                        and all(re.fullmatch(r":?-{3,}:?", c) for c in separador))
+        if not es_separador:
+            resultado.append(lineas[i])
+            i += 1
+            continue
 
-        # Detectar un encabezado seguido de su separador.
-        if (
-            i + 1 < len(lineas)
-            and "|" in lineas[i]
-            and es_separador(lineas[i + 1])
-        ):
-            encabezado = separar_celdas(lineas[i])
-            separador = separar_celdas(lineas[i + 1])
+        encabezado_original = lineas[i]
+        prefijo = ""
+        # Un prefijo con dos puntos y una barra inicial separa de forma clara
+        # la introducción del encabezado, incluso dentro de un elemento de lista.
+        coincidencia = re.match(r"^(.*?:\*{0,2})\s+(\|.*)$", encabezado_original)
+        if coincidencia:
+            prefijo, encabezado_original = coincidencia.groups()
+        encabezado = _separar_celdas_tabla(encabezado_original)
+        if not encabezado or len(encabezado) < 2:
+            resultado.append(lineas[i])
+            i += 1
+            continue
 
-            if len(encabezado) == len(separador):
-                resultado.append(
-                    "| " + " | ".join(encabezado) + " |"
-                )
+        filas = []
+        j = i + 2
+        while j < len(lineas) and lineas[j].strip():
+            fila = _separar_celdas_tabla(lineas[j])
+            if fila is None:
+                break
+            # No incorporar el encabezado de otra tabla contigua.
+            siguiente = (_separar_celdas_tabla(lineas[j + 1])
+                         if j + 1 < len(lineas) else None)
+            if siguiente and all(re.fullmatch(r":?-{3,}:?", c) for c in siguiente):
+                break
+            filas.append(fila)
+            j += 1
 
-                resultado.append(
-                    "| " + " | ".join(separador) + " |"
-                )
+        columnas = len(encabezado)
+        # Una fila sobrante no puede truncarse: preservar la tabla íntegra
+        # como texto preformateado. También se preservan separadores cuyo
+        # exceso de alineaciones diferentes no pueda atribuirse con certeza.
+        ambiguo = any(len(fila) > columnas for fila in filas)
+        if len(separador) > columnas and len(set(separador)) > 1:
+            ambiguo = True
+        if ambiguo:
+            literal = "\n".join(lineas[i:j])
+            resultado.append("<pre>" + html_lib.escape(literal).replace("\n", "&#10;") + "</pre>")
+            i = j
+            continue
 
-                i += 2
-
-                while i < len(lineas):
-                    actual = lineas[i].strip()
-
-                    if not actual or "|" not in actual:
-                        break
-
-                    celdas = separar_celdas(actual)
-
-                    if len(celdas) != len(encabezado):
-                        break
-
-                    resultado.append(
-                        "| " + " | ".join(celdas) + " |"
-                    )
-
-                    i += 1
-
-                resultado.append("")
-                continue
-
-        resultado.append(lineas[i])
-        i += 1
+        if prefijo:
+            resultado.extend((prefijo, ""))
+        separador = separador[:columnas] + ["---"] * max(0, columnas - len(separador))
+        resultado.append("| " + " | ".join(encabezado) + " |")
+        resultado.append("| " + " | ".join(separador) + " |")
+        for fila in filas:
+            fila = fila + [""] * (columnas - len(fila))
+            resultado.append("| " + " | ".join(fila) + " |")
+        if j < len(lineas) and lineas[j].strip():
+            resultado.append("")
+        i = j
 
     resultado = "\n".join(resultado)
     if texto.endswith("\n") and not resultado.endswith("\n"):
@@ -209,6 +252,9 @@ class BloqueCodigo(QFrame):
         self.boton_copiar.clicked.connect(
             self.copiar_codigo
         )
+        self.temporizador_copia = QTimer(self)
+        self.temporizador_copia.setSingleShot(True)
+        self.temporizador_copia.timeout.connect(self.restaurar_boton)
 
         encabezado.addWidget(etiqueta)
         encabezado.addStretch()
@@ -260,14 +306,113 @@ class BloqueCodigo(QFrame):
 
         self.boton_copiar.setText("✓ Copiado")
 
-        QTimer.singleShot(
-            1800,
-            self.restaurar_boton
-        )
+        self.temporizador_copia.start(1800)
 
     def restaurar_boton(self):
         self.boton_copiar.setText("Copiar código")
 
+
+
+class _LectorCeldasTabla(HTMLParser):
+    """Extrae el texto de filas y celdas sin perder entidades ni celdas vacías."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.filas = []
+        self.fila = None
+        self.celda = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.fila = []
+            self.filas.append(self.fila)
+        elif tag in ("td", "th") and self.fila is not None:
+            self.celda = []
+            self.fila.append(self.celda)
+        elif tag == "br" and self.celda is not None:
+            self.celda.append("\n")
+
+    def handle_data(self, texto):
+        if self.celda is not None:
+            self.celda.append(texto)
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th"):
+            self.celda = None
+        elif tag == "tr":
+            self.fila = None
+
+    def texto_tabulado(self):
+        return "\n".join("\t".join("".join(celda) for celda in fila)
+                         for fila in self.filas)
+
+
+class BloqueTabla(QFrame):
+    """Tabla autónoma con sus formatos de copia y temporizador propios."""
+
+    def __init__(self, tabla_html, parent=None):
+        super().__init__(parent)
+        self.tabla_html = tabla_html
+        lector = _LectorCeldasTabla()
+        lector.feed(tabla_html)
+        self.texto_plano = lector.texto_tabulado()
+        self.setObjectName("bloqueTabla")
+        self.setStyleSheet("""
+            QFrame#bloqueTabla { background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; }
+            QPushButton { background-color: #dbeafe; color: #1e40af; border: 1px solid #bfdbfe;
+                          border-radius: 5px; padding: 4px 9px; font-size: 11px; }
+            QPushButton:hover { background-color: #bfdbfe; }
+            QTextBrowser { background-color: #ffffff; color: #334155; border: none; padding: 4px; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 6, 8, 8)
+        encabezado = QHBoxLayout()
+        encabezado.addWidget(QLabel("TABLA"))
+        encabezado.addStretch()
+        self.boton_copiar = QPushButton("Copiar tabla")
+        self.boton_copiar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.boton_copiar.clicked.connect(self.copiar_tabla)
+        encabezado.addWidget(self.boton_copiar)
+        layout.addLayout(encabezado)
+        self.navegador = QTextBrowser(self)
+        self.navegador.setReadOnly(True)
+        self.navegador.setOpenExternalLinks(False)
+        self.navegador.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.navegador.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.navegador.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self.navegador.setHtml(tabla_html)
+        layout.addWidget(self.navegador)
+        self.temporizador_copia = QTimer(self)
+        self.temporizador_copia.setSingleShot(True)
+        self.temporizador_copia.timeout.connect(self.restaurar_boton)
+        self.temporizador_ajuste = QTimer(self)
+        self.temporizador_ajuste.setSingleShot(True)
+        self.temporizador_ajuste.timeout.connect(self.ajustar_altura)
+        self.temporizador_ajuste.start(0)
+
+    def copiar_tabla(self):
+        datos = QMimeData()
+        datos.setHtml(self.tabla_html)
+        datos.setText(self.texto_plano)
+        QApplication.clipboard().setMimeData(datos)
+        self.boton_copiar.setText("✓ Copiada")
+        self.temporizador_copia.start(1800)
+
+    def restaurar_boton(self):
+        self.boton_copiar.setText("Copiar tabla")
+
+    def ajustar_altura(self):
+        documento = self.navegador.document()
+        # Respetar el ancho mínimo natural para permitir desplazamiento horizontal.
+        documento.setTextWidth(-1)
+        ancho = max(self.navegador.viewport().width(), documento.idealWidth())
+        documento.setTextWidth(ancho)
+        altura = min(420, max(60, int(documento.size().height()) + 28))
+        self.navegador.setFixedHeight(altura)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.temporizador_ajuste.start(0)
 
 class MensajeMarkdown(QWidget):
 
@@ -279,6 +424,10 @@ class MensajeMarkdown(QWidget):
 
         self.html_renderizado = ""
         self.bloques_codigo = []
+        self.bloques_tabla = []
+        self.temporizador_ajuste = QTimer(self)
+        self.temporizador_ajuste.setSingleShot(True)
+        self.temporizador_ajuste.timeout.connect(self.ajustar_todos_fragmentos)
 
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding,
@@ -299,6 +448,7 @@ class MensajeMarkdown(QWidget):
                 widget.deleteLater()
 
         self.bloques_codigo.clear()
+        self.bloques_tabla.clear()
         self.streaming_browser = None
 
     def agregar_texto_streaming(self, texto):
@@ -369,23 +519,29 @@ class MensajeMarkdown(QWidget):
                 flags=re.IGNORECASE,
             )
 
-            tabla = re.sub(
-                r"<th\b[^>]*>",
-                '<th bgcolor="#dbeafe" '
-                'style="background-color:#dbeafe; '
-                'color:#1e3a8a; font-weight:bold; '
-                'border:1px solid #bfdbfe; padding:4px;">',
-                tabla,
-                flags=re.IGNORECASE,
-            )
+            def formatear_celda(match):
+                etiqueta = match.group(1).lower()
+                alineacion = re.search(
+                    r"text-align\s*:\s*(left|center|right)",
+                    match.group(0), re.IGNORECASE
+                )
+                alineacion_css = (
+                    f"text-align:{alineacion.group(1).lower()}; "
+                    if alineacion else ""
+                )
+                if etiqueta == "th":
+                    return (
+                        '<th bgcolor="#dbeafe" style="background-color:#dbeafe; '
+                        'color:#1e3a8a; font-weight:bold; '
+                        f'{alineacion_css}border:1px solid #bfdbfe; padding:4px;">'
+                    )
+                return (
+                    '<td bgcolor="#ffffff" style="background-color:#ffffff; '
+                    f'color:#334155; {alineacion_css}border:1px solid #e2e8f0; padding:4px;">'
+                )
 
             tabla = re.sub(
-                r"<td\b[^>]*>",
-                '<td bgcolor="#ffffff" '
-                'style="background-color:#ffffff; '
-                'color:#334155; '
-                'border:1px solid #e2e8f0; padding:4px;">',
-                tabla,
+                r"<(th|td)\b[^>]*>", formatear_celda, tabla,
                 flags=re.IGNORECASE,
             )
 
@@ -414,40 +570,34 @@ class MensajeMarkdown(QWidget):
 
         html = self.formatear_tablas(html)
 
-        navegador = QTextBrowser(self)
-
-        navegador.setReadOnly(True)
-        navegador.setOpenExternalLinks(False)
-
-        navegador.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-
-        navegador.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-
-        navegador.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-
-        navegador.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Preferred
-        )
-
-        navegador.document().setDocumentMargin(4)
-        navegador.setHtml(html)
-
-        self.layout_contenido.addWidget(navegador)
-
-        QTimer.singleShot(
-            0,
-            lambda navegador=navegador:
-                self.ajustar_fragmento(navegador)
-        )
+        # Separar las tablas una vez convertido Markdown, sin duplicar HTML.
+        posicion = 0
+        for coincidencia in re.finditer(
+            r"<table\b[^>]*>.*?</table>", html, flags=re.IGNORECASE | re.DOTALL
+        ):
+            self._crear_navegador_html(html[posicion:coincidencia.start()])
+            bloque = BloqueTabla(coincidencia.group(0), self)
+            self.bloques_tabla.append(bloque)
+            self.layout_contenido.addWidget(bloque)
+            posicion = coincidencia.end()
+        self._crear_navegador_html(html[posicion:])
+        self.temporizador_ajuste.start(0)
 
         return html
+
+    def _crear_navegador_html(self, html):
+        if not html.strip():
+            return
+        navegador = QTextBrowser(self)
+        navegador.setReadOnly(True)
+        navegador.setOpenExternalLinks(False)
+        navegador.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        navegador.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        navegador.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        navegador.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        navegador.document().setDocumentMargin(4)
+        navegador.setHtml(html)
+        self.layout_contenido.addWidget(navegador)
 
     def ajustar_fragmento(self, navegador):
 
@@ -475,10 +625,7 @@ class MensajeMarkdown(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
 
-        QTimer.singleShot(
-            0,
-            self.ajustar_todos_fragmentos
-        )
+        self.temporizador_ajuste.start(0)
 
     def ajustar_todos_fragmentos(self):
 
@@ -563,10 +710,7 @@ class MensajeMarkdown(QWidget):
             fragmentos_html
         )
 
-        QTimer.singleShot(
-            0,
-            self.ajustar_todos_fragmentos
-        )
+        self.temporizador_ajuste.start(0)
 
 
 class ChatBubble(QWidget):
@@ -576,8 +720,6 @@ class ChatBubble(QWidget):
 
         self.content = str(content)
         self.role = role
-
-        self.boton_copiar_tabla = None
 
         self.crear_interfaz()
 
@@ -593,74 +735,6 @@ class ChatBubble(QWidget):
         self.mensaje.establecer_markdown(
             self.content
         )
-
-        # Mostrar el botón de copiar tabla únicamente
-        # cuando el mensaje contiene al menos una tabla.
-        if (
-            self.role != "user"
-            and self.boton_copiar_tabla is not None
-        ):
-            contiene_tabla = bool(
-                re.search(
-                    r"<table\b",
-                    self.mensaje.html_renderizado,
-                    flags=re.IGNORECASE,
-                )
-            )
-
-            self.boton_copiar_tabla.setVisible(
-                contiene_tabla
-            )
-
-    # ==========================================
-    # COPIAR TABLA
-    # ==========================================
-
-    def copiar_tabla(self):
-
-        if self.role == "user":
-            return
-
-        html = self.mensaje.html_renderizado
-
-        coincidencia = re.search(
-            r"<table\b[^>]*>.*?</table>",
-            html,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-
-        if not coincidencia:
-            return
-
-        tabla_html = coincidencia.group(0)
-
-        # Generar texto alternativo para aplicaciones
-        # que no acepten el formato HTML del portapapeles.
-        documento = QTextDocument()
-        documento.setHtml(tabla_html)
-
-        texto_plano = documento.toPlainText()
-
-        # Preparar los dos formatos en el portapapeles.
-        datos = QMimeData()
-        datos.setHtml(tabla_html)
-        datos.setText(texto_plano)
-
-        QApplication.clipboard().setMimeData(datos)
-
-        self.boton_copiar_tabla.setText("✓ Copiada")
-
-        QTimer.singleShot(
-            1800,
-            self.restaurar_texto_boton
-        )
-
-    def restaurar_texto_boton(self):
-
-        if self.boton_copiar_tabla is not None:
-            self.boton_copiar_tabla.setText(
-                "Copiar tabla"
-            )
 
     # ==========================================
     # CREAR INTERFAZ
@@ -856,42 +930,6 @@ class ChatBubble(QWidget):
             encabezado_layout.addWidget(nombre)
             encabezado_layout.addStretch()
 
-
-            # Botón para copiar la tabla.
-            self.boton_copiar_tabla = QPushButton(
-                "Copiar tabla"
-            )
-
-            self.boton_copiar_tabla.setCursor(
-                Qt.CursorShape.PointingHandCursor
-            )
-
-            self.boton_copiar_tabla.setStyleSheet("""
-                QPushButton {
-                    background-color: #dbeafe;
-                    color: #1e40af;
-                    border: 1px solid #bfdbfe;
-                    border-radius: 6px;
-                    padding: 5px 10px;
-                    font-size: 12px;
-                    font-weight: 600;
-                }
-
-                QPushButton:hover {
-                    background-color: #bfdbfe;
-                }
-            """)
-
-            self.boton_copiar_tabla.clicked.connect(
-                self.copiar_tabla
-            )
-
-            # Ocultarlo inicialmente si no hay una tabla.
-            self.boton_copiar_tabla.hide()
-
-            encabezado_layout.addWidget(
-                self.boton_copiar_tabla
-            )
 
             contenedor.addWidget(encabezado)
             contenedor.addWidget(self.mensaje)

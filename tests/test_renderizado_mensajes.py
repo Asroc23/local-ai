@@ -113,7 +113,8 @@ class PruebasRenderizado(unittest.TestCase):
     def test_10_tabla_markdown(self):
         burbuja = self.burbuja(TABLA)
         self.assertIn("<table", burbuja.mensaje.html_renderizado)
-        self.assertFalse(burbuja.boton_copiar_tabla.isHidden())
+        self.assertEqual(len(burbuja.mensaje.bloques_tabla), 1)
+        self.assertFalse(burbuja.mensaje.bloques_tabla[0].boton_copiar.isHidden())
         self.assertEqual(burbuja.mensaje.bloques_codigo, [])
 
     def test_11_tabla_encerrada_en_markdown(self):
@@ -125,7 +126,7 @@ class PruebasRenderizado(unittest.TestCase):
 
     def test_12_copia_tabla(self):
         burbuja = self.burbuja(TABLA)
-        QTest.mouseClick(burbuja.boton_copiar_tabla, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(burbuja.mensaje.bloques_tabla[0].boton_copiar, Qt.MouseButton.LeftButton)
         datos = APP.clipboard().mimeData()
         self.assertTrue(datos.hasHtml())
         self.assertIn("<table", datos.html())
