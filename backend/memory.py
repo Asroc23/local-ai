@@ -44,7 +44,8 @@ class Memory:
         max_messages=20
     ):
 
-        mensajes_db = self.db.get_messages(
+        obtener_contexto = getattr(self.db, 'get_context_messages', self.db.get_messages)
+        mensajes_db = obtener_contexto(
             conversation_id
         )
 
@@ -144,7 +145,8 @@ class Memory:
             # Evitar dos roles iguales consecutivos.
 
             if ultimo_role == role:
-
+                if role == 'user':
+                    historial_valido[-1] = message
                 continue
 
             historial_valido.append(
@@ -234,7 +236,8 @@ class Memory:
             # No permitir dos roles iguales.
 
             if ultimo_role == role:
-
+                if role == 'user':
+                    historial_valido[-1] = message
                 continue
 
             historial_valido.append(
@@ -291,7 +294,9 @@ class Memory:
         # OBTENER HISTORIAL COMPLETO DESDE SQLITE
         # ==========================================
 
-        mensajes_db = self.db.get_messages(
+        mensajes_persistidos = self.db.get_messages(conversation_id)
+        obtener_contexto = getattr(self.db, 'get_context_messages', self.db.get_messages)
+        mensajes_db = obtener_contexto(
             conversation_id
         )
 
@@ -313,7 +318,7 @@ class Memory:
         # COMPROBAR SI TOCA ACTUALIZAR EL RESUMEN
         # ==========================================
 
-        mensajes_totales = len(historial)
+        mensajes_totales = sum(1 for role, _ in mensajes_persistidos if role in ('user', 'assistant'))
 
         mensajes_nuevos = (
             mensajes_totales - ultimo_resumen
@@ -332,6 +337,11 @@ class Memory:
         # ==========================================
 
         mensajes_antiguos = historial[:-20]
+
+        # Los prompts excluidos siguen contando como registros persistidos;
+        # no pedir un resumen vacío cuando aún no hay contexto antiguo válido.
+        if not mensajes_antiguos:
+            return messages
 
         texto = ""
 

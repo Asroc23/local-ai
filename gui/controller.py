@@ -8,12 +8,16 @@ from contextlib import aclosing
 from backend.app import LocalAI
 from gui import performance
 from backend.generation_control import CONTROL_ACTUAL
+from backend.generation_store import GenerationStore
+from backend.database import Database
+from backend.database_lock import registrar_instancia
 
 
 class GUIController:
 
     def __init__(self, system_message):
 
+        self._permiso_instancia = registrar_instancia(Database.DEFAULT_PATH)
         self._bloqueo_generacion = RLock()
         self._generacion_activa = None
         self.system_message = system_message
@@ -149,6 +153,43 @@ class GUIController:
         if self._generacion_activa is not None:
             raise RuntimeError("Hay una generación en curso.")
 
+    def preparar_persistencia_generacion(self, prompt, generacion_id, conversation_id):
+        """Registra el prompt antes de publicar la tarea cancelable, si está migrado."""
+        db = getattr(self.conversation, 'db', None)
+        if db is None or not callable(getattr(db, 'connect', None)):
+            return False
+        store = GenerationStore(db)
+        if not store.disponible():
+            return False
+        with self._bloqueo_generacion:
+            if self._generacion_activa != (generacion_id, conversation_id):
+                raise RuntimeError('La generación no está activa.')
+            store.iniciar(generacion_id, conversation_id, prompt.strip())
+        return True
+
+    def persistir_resultado_generacion(self, resultado):
+        db = getattr(self.conversation, 'db', None)
+        if db is None or not callable(getattr(db, 'connect', None)):
+            return
+        store = GenerationStore(db)
+        if not store.disponible():
+            return
+        anterior = store.obtener(resultado.generacion_id, resultado.conversation_id)
+        if anterior is None:
+            return
+        estado, _ = store.finalizar(resultado.generacion_id, resultado.conversation_id,
+                                    resultado.estado, resultado.texto,
+                                    'recepcion' if resultado.estado == 'error' else None)
+        prompts = getattr(self, '_prompts_en_memoria', set())
+        agregado = resultado.generacion_id in prompts
+        prompts.discard(resultado.generacion_id)
+        if agregado and anterior[4] == 'generando' and resultado.estado != 'completa' and estado == resultado.estado:
+            # El prompt sin respuesta no forma parte del contexto activo.
+            if resultado.texto:
+                self.messages.append({'role': 'assistant', 'content': resultado.texto})
+            elif len(self.messages) > 1 and self.messages[-1]['role'] == 'user':
+                self.messages.pop()
+
     async def enviar_mensaje(self, prompt, generacion_id, conversation_id):
 
         with self._bloqueo_generacion:
@@ -170,16 +211,23 @@ class GUIController:
         # GUARDAR MENSAJE DEL USUARIO
         # ==========================================
 
-        self.conversation.guardar_mensaje(
-            conversation_id,
-            "user",
-            prompt
-        )
+        db = getattr(self.conversation, 'db', None)
+        store = GenerationStore(db) if db is not None and callable(getattr(db, 'connect', None)) else None
+        migrada = bool(store and store.disponible())
+        if migrada:
+            if store.obtener(generacion_id, conversation_id) is None:
+                store.iniciar(generacion_id, conversation_id, prompt)
+        else:
+            self.conversation.guardar_mensaje(conversation_id, "user", prompt)
 
         self.messages.append({
             "role": "user",
             "content": prompt
         })
+        if migrada:
+            if not hasattr(self, '_prompts_en_memoria'):
+                self._prompts_en_memoria = set()
+            self._prompts_en_memoria.add(generacion_id)
 
         # ==========================================
         # LIMITAR MEMORIA RAM
@@ -271,6 +319,13 @@ class GUIController:
 
         if not respuesta_completa.strip():
 
+            if migrada:
+                store.finalizar(generacion_id, conversation_id, 'completa', respuesta_completa)
+                if respuesta_completa:
+                    self.messages.append({'role': 'assistant', 'content': respuesta_completa})
+                if control is not None:
+                    control.marcar_persistida()
+
             return
 
         # ==========================================
@@ -278,11 +333,10 @@ class GUIController:
         # ==========================================
 
         with performance.medir(generacion_id, "persistencia_respuesta_ms"):
-            self.conversation.guardar_mensaje(
-                conversation_id,
-                "assistant",
-                respuesta_completa
-            )
+            if migrada:
+                store.finalizar(generacion_id, conversation_id, 'completa', respuesta_completa)
+            else:
+                self.conversation.guardar_mensaje(conversation_id, "assistant", respuesta_completa)
         if control is not None:
             control.marcar_persistida()
 

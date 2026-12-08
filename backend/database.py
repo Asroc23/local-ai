@@ -1,5 +1,6 @@
 import sqlite3
 import os
+from backend.database_lock import adquirir
 
 class DatabaseError(Exception):
     """Error controlado relacionado con la base de datos."""
@@ -7,17 +8,27 @@ class DatabaseError(Exception):
 
 class Database:
 
-    def __init__(self, db_path="data/conversations.db"):
+    DEFAULT_PATH = "data/conversations.db"
+
+    def __init__(self, db_path=DEFAULT_PATH):
 
         # Crear carpeta data si no existe
-        os.makedirs(
-            os.path.dirname(db_path),
-            exist_ok=True
-        )
+        self.db_path = os.path.realpath(os.path.abspath(db_path))
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        self._database_lock, recien_adquirido = adquirir(self.db_path)
+        try:
+            from backend.generation_store import GenerationStore
+            store = GenerationStore(self)
+            disponible = store.disponible()
+            self.create_tables()
+            if disponible and recien_adquirido:
+                store._recuperar_abandonadas()
+        except BaseException:
+            self._database_lock = None
+            raise
 
-        self.db_path = db_path
-
-        self.create_tables()
+    def close(self):
+        self._database_lock = None
 
     # ==========================================
     # CONEXIÓN
@@ -25,7 +36,12 @@ class Database:
 
     def connect(self):
         try:
-            return sqlite3.connect(self.db_path)
+            if self._database_lock is None:
+                raise DatabaseError('La base de datos está cerrada.')
+            self._database_lock.verificar(self.db_path)
+            connection = sqlite3.connect(self.db_path)
+            connection.execute("PRAGMA foreign_keys=ON")
+            return connection
 
         except sqlite3.Error as e:
             raise DatabaseError(
@@ -247,6 +263,21 @@ class Database:
                 f"No se pudieron obtener los mensajes: {e}"
             ) from e
 
+    def get_context_messages(self, conversation_id):
+        """El historial visible se conserva; solo se filtran prompts sin respuesta."""
+        from backend.generation_store import GenerationStore
+        if not GenerationStore(self).disponible():
+            return self.get_messages(conversation_id)
+        with self.connect() as connection:
+            return connection.execute("""
+                SELECT m.role, m.content FROM messages m
+                WHERE m.conversation_id = ? AND NOT EXISTS (
+                    SELECT 1 FROM generations g WHERE g.prompt_message_id = m.id
+                    AND g.status IN ('generando', 'cancelada', 'error', 'interrumpida')
+                    AND g.response_message_id IS NULL)
+                ORDER BY m.id
+            """, (conversation_id,)).fetchall()
+
     # ==========================================
     # LISTAR CONVERSACIONES
     # ==========================================
@@ -438,6 +469,11 @@ class Database:
             with self.connect() as connection:
 
                 cursor = connection.cursor()
+
+                if cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generations'").fetchone():
+                    cursor.execute("DELETE FROM generations WHERE conversation_id = ?", (conversation_id,))
+
+                cursor.execute("DELETE FROM conversation_files WHERE conversation_id = ?", (conversation_id,))
 
                 cursor.execute("""
                     DELETE FROM messages

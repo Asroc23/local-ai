@@ -114,6 +114,9 @@ class ChatWorker(QThread):
             token = CONTROL_ACTUAL.set(self._control_recepcion)
             estado = "error"
             try:
+                preparar = getattr(self.controller, 'preparar_persistencia_generacion', None)
+                if preparar is not None:
+                    preparar(self.prompt, self.generacion_id, self.conversation_id)
                 tarea = asyncio.create_task(consumir())
                 self._control_recepcion.publicar(asyncio.get_running_loop(), tarea)
                 try:
@@ -131,6 +134,15 @@ class ChatWorker(QThread):
                     self.generacion_id, self.conversation_id, estado,
                     "".join(self._fragmentos_recibidos), self.error_mensaje
                 )
+                persistir = getattr(self.controller, 'persistir_resultado_generacion', None)
+                if persistir is not None:
+                    try:
+                        persistir(self.resultado)
+                    except Exception as e:
+                        self.error_mensaje = f'No se pudo guardar el resultado: {e}'
+                        self.resultado = ResultadoGeneracion(
+                            self.generacion_id, self.conversation_id, 'error',
+                            self.resultado.texto, self.error_mensaje)
 
         try:
 
@@ -1151,6 +1163,14 @@ class MainWindow(QMainWindow):
             )
             return
         super().closeEvent(event)
+        if event.isAccepted():
+            local_ai = getattr(self.controller, 'local_ai', None)
+            db = getattr(local_ai, 'db', None)
+            cerrar_db = getattr(db, 'close', None)
+            if callable(cerrar_db):
+                cerrar_db()
+            if hasattr(self.controller, '_permiso_instancia'):
+                self.controller._permiso_instancia = None
 
     # ==========================================
     # NUEVA CONVERSACIÓN
@@ -1758,11 +1778,20 @@ def iniciar_gui():
 
     app = QApplication([])
 
-    ventana = MainWindow()
+    from backend.database_lock import DatabaseLockedError
+    from backend.generation_store import GenerationSchemaError
+    try:
+        ventana = MainWindow()
+    except (DatabaseLockedError, GenerationSchemaError) as exc:
+        QMessageBox.critical(None, 'Local AI', str(exc))
+        return 1
 
     ventana.show()
-
-    app.exec()
+    try:
+        return app.exec()
+    finally:
+        ventana.controller.local_ai.db.close()
+        ventana.controller._permiso_instancia = None
 
 
 # ==========================================
@@ -1771,4 +1800,5 @@ def iniciar_gui():
 
 if __name__ == "__main__":
 
-    iniciar_gui()
+    import sys
+    sys.exit(iniciar_gui())

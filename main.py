@@ -1,9 +1,31 @@
 import asyncio
 import time
+from contextlib import aclosing
+from uuid import uuid4
 
 from backend.app import LocalAI
 from backend.lmstudio import LMStudioError
 from backend.database import DatabaseError
+from backend.generation_store import GenerationStore
+
+
+def _finalizar_recepcion_cli(store, generacion_id, conversation_id, estado, texto):
+    """Devuelve un error de persistencia sin perder el texto del llamador."""
+    if store is None:
+        return None
+    try:
+        store.finalizar(generacion_id, conversation_id, estado, texto,
+                        'recepcion' if estado == 'error' else None)
+    except Exception as exc:
+        return exc
+    return None
+
+
+def _ajustar_contexto_tras_error(messages, texto):
+    if texto:
+        messages.append({'role': 'assistant', 'content': texto})
+    elif len(messages) > 1 and messages[-1]['role'] == 'user':
+        messages.pop()
 
 
 # ==========================================
@@ -24,6 +46,10 @@ SYSTEM_MESSAGE = {
 # ==========================================
 
 async def main():
+
+    from backend.database import Database
+    from backend.database_lock import registrar_instancia
+    permiso_instancia = registrar_instancia(Database.DEFAULT_PATH)
 
     print("===================================")
     print("          LOCAL AI")
@@ -731,15 +757,16 @@ async def main():
         # GUARDAR MENSAJE DEL USUARIO
         # ==========================================
 
+        generacion_id = uuid4().hex
+        store = GenerationStore(conversation.db)
         try:
+            if store.disponible():
+                store.iniciar(generacion_id, conversation_id, prompt)
+            else:
+                store = None
+                conversation.guardar_mensaje(conversation_id, "user", prompt)
 
-            conversation.guardar_mensaje(
-                conversation_id,
-                "user",
-                prompt
-            )
-
-        except DatabaseError as e:
+        except Exception as e:
 
             print()
             print(f"⚠️ {e}")
@@ -768,6 +795,8 @@ async def main():
         )
 
         respuesta_completa = ""
+        recepcion_confirmada = False
+        respuesta_persistida = False
 
         inicio = time.perf_counter()
 
@@ -809,17 +838,13 @@ async def main():
             # ENVIAR A LM STUDIO
             # ==========================================
 
-            async for fragmento in llm_service.chat_stream(
-                mensajes_para_modelo
-            ):
+            async with aclosing(llm_service.chat_stream(mensajes_para_modelo)) as flujo:
+                async for fragmento in flujo:
+                    # Acumular antes de imprimir para conservar incluso una salida fallida.
+                    respuesta_completa += fragmento
+                    print(fragmento, end="", flush=True)
 
-                print(
-                    fragmento,
-                    end="",
-                    flush=True
-                )
-
-                respuesta_completa += fragmento
+            recepcion_confirmada = True
 
             fin = time.perf_counter()
 
@@ -831,6 +856,13 @@ async def main():
 
             if not respuesta_completa.strip():
 
+                if store is not None:
+                    store.finalizar(generacion_id, conversation_id, 'completa', respuesta_completa)
+                if respuesta_completa and store is not None:
+                    messages.append({'role': 'assistant', 'content': respuesta_completa})
+                elif messages and messages[-1]['role'] == 'user':
+                    messages.pop()
+
                 print(
                     "\n⚠️ LM Studio no devolvió texto."
                 )
@@ -841,11 +873,11 @@ async def main():
             # GUARDAR RESPUESTA
             # ==========================================
 
-            conversation.guardar_mensaje(
-                conversation_id,
-                "assistant",
-                respuesta_completa
-            )
+            if store is not None:
+                store.finalizar(generacion_id, conversation_id, 'completa', respuesta_completa)
+            else:
+                conversation.guardar_mensaje(conversation_id, "assistant", respuesta_completa)
+            respuesta_persistida = True
 
             # ==========================================
             # MEMORIA RAM
@@ -976,47 +1008,34 @@ async def main():
 
             print()
 
-        except DatabaseError as e:
-
-            print("\n")
-            print(f"⚠️ {e}")
-            print()
-
-            if (
-                messages
-                and messages[-1]["role"] == "user"
-            ):
-                messages.pop()
-
-        except LMStudioError as e:
-
-            print("\n")
-            print(f"⚠️ {e}")
-            print()
-
-            if (
-                messages
-                and messages[-1]["role"] == "user"
-            ):
-                messages.pop()
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            if not recepcion_confirmada:
+                error_guardado = _finalizar_recepcion_cli(store, generacion_id, conversation_id,
+                                                           'cancelada', respuesta_completa)
+                if error_guardado:
+                    print(f'\n⚠️ No se pudo guardar la respuesta parcial: {error_guardado}')
+            raise
 
         except Exception as e:
 
             print("\n")
-            print("❌ Error:")
-            print(e)
+            if isinstance(e, (DatabaseError, LMStudioError)):
+                print(f"⚠️ {e}")
+            else:
+                print("❌ Error:")
+                print(e)
             print()
 
             # ==========================================
             # ELIMINAR MENSAJE DE RAM
             # ==========================================
 
-            if (
-                messages
-                and messages[-1]["role"] == "user"
-            ):
-
-                messages.pop()
+            if not respuesta_persistida:
+                error_guardado = (None if recepcion_confirmada else
+                    _finalizar_recepcion_cli(store, generacion_id, conversation_id, 'error', respuesta_completa))
+                if error_guardado or recepcion_confirmada:
+                    print(f'⚠️ No se pudo guardar la respuesta: {error_guardado or e}')
+                _ajustar_contexto_tras_error(messages, respuesta_completa if store is not None else '')
 
 
 # ==========================================
@@ -1024,5 +1043,11 @@ async def main():
 # ==========================================
 
 if __name__ == "__main__":
-
-    asyncio.run(main())
+    import sys
+    from backend.database_lock import DatabaseLockedError
+    from backend.generation_store import GenerationSchemaError
+    try:
+        asyncio.run(main())
+    except (DatabaseLockedError, GenerationSchemaError) as exc:
+        print(f"Local AI: {exc}", file=sys.stderr)
+        sys.exit(1)
