@@ -800,13 +800,21 @@ class ChatBubble(QWidget):
 
         self.mensaje.setObjectName("mensaje")
 
-        self.mensaje.setMinimumWidth(220)
-        self.mensaje.setMaximumWidth(750)
+        self.mensaje.setMinimumWidth(0)
 
-        self.mensaje.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Preferred
-        )
+        if self.role == "user":
+            self.mensaje.setMaximumWidth(750)
+            self.mensaje.setSizePolicy(
+                QSizePolicy.Policy.Preferred,
+                QSizePolicy.Policy.Preferred
+            )
+        else:
+            # No permitir que el ancho natural de una tabla o código obligue
+            # al contenedor de conversación a crecer fuera del viewport.
+            self.mensaje.setSizePolicy(
+                QSizePolicy.Policy.Ignored,
+                QSizePolicy.Policy.Preferred
+            )
 
         # ==========================================
         # MENSAJE DEL USUARIO
@@ -890,11 +898,10 @@ class ChatBubble(QWidget):
 
             self.mensaje.setStyleSheet("""
                 QTextBrowser {
-                    background-color: #eeeeee;
+                    background-color: transparent;
                     color: #222222;
                     border: none;
-                    border-radius: 16px;
-                    padding: 8px;
+                    padding: 0px;
                     font-size: 14px;
                 }
 
@@ -948,8 +955,7 @@ class ChatBubble(QWidget):
             contenedor.addWidget(encabezado)
             contenedor.addWidget(self.mensaje)
 
-            layout_principal.addLayout(contenedor)
-            layout_principal.addStretch()
+            layout_principal.addLayout(contenedor, 1)
 
         # Cargar el contenido inicial.
         self.actualizar_contenido(self.content)
