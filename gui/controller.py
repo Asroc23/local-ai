@@ -153,6 +153,14 @@ class GUIController:
         if self._generacion_activa is not None:
             raise RuntimeError("Hay una generación en curso.")
 
+    def stop_disponible(self):
+        db = getattr(self.conversation, 'db', None)
+        return bool(db is not None and GenerationStore(db).disponible())
+
+    def estados_generaciones(self, conversation_id):
+        db = getattr(self.conversation, 'db', None)
+        return GenerationStore(db).estados_por_mensaje(conversation_id) if db is not None else {}
+
     def preparar_persistencia_generacion(self, prompt, generacion_id, conversation_id):
         """Registra el prompt antes de publicar la tarea cancelable, si está migrado."""
         db = getattr(self.conversation, 'db', None)

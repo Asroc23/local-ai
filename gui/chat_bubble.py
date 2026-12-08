@@ -763,6 +763,12 @@ class MensajeMarkdown(QWidget):
 
 class ChatBubble(QWidget):
 
+    def establecer_estado_generacion(self, estado):
+        textos = {'cancelada': 'Generación detenida', 'interrumpida': 'Generación interrumpida',
+                  'error': 'Error de recepción', 'error_guardado': 'No se pudo guardar la respuesta'}
+        self.indicador_estado.setText(textos.get(estado, ''))
+        self.indicador_estado.setVisible(estado in textos)
+
     def __init__(self, content, role):
         super().__init__()
 
@@ -803,6 +809,9 @@ class ChatBubble(QWidget):
         )
 
         contenedor.setSpacing(4)
+        self.indicador_estado = QLabel()
+        self.indicador_estado.setStyleSheet('color: #777; font-size: 12px;')
+        self.indicador_estado.hide()
 
         # ==========================================
         # NOMBRE E ICONO
@@ -915,6 +924,7 @@ class ChatBubble(QWidget):
 
             contenedor.addWidget(nombre)
             contenedor.addWidget(self.mensaje)
+            contenedor.addWidget(self.indicador_estado)
 
             layout_principal.addStretch()
             layout_principal.addLayout(contenedor)
@@ -988,6 +998,7 @@ class ChatBubble(QWidget):
 
             contenedor.addWidget(encabezado)
             contenedor.addWidget(self.mensaje)
+            contenedor.addWidget(self.indicador_estado)
 
             layout_principal.addLayout(contenedor, 1)
 

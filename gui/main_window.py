@@ -75,6 +75,7 @@ class DelegadoHistorial(QStyledItemDelegate):
 class ChatWorker(QThread):
 
     fragmento = Signal(str, object, str)
+    recepcion_completada = Signal(str, object)
 
     def __init__(
         self,
@@ -93,7 +94,7 @@ class ChatWorker(QThread):
         self.error_mensaje = None
         self.resultado = None
         self._fragmentos_recibidos = []
-        self._control_recepcion = ControlRecepcion(generacion_id, conversation_id)
+        self._control_recepcion = ControlRecepcion(generacion_id, conversation_id, self.recepcion_completada.emit)
 
     def solicitar_cancelacion(self, generacion_id, conversation_id):
         return self._control_recepcion.solicitar(generacion_id, conversation_id)
@@ -194,6 +195,8 @@ class MainWindow(QMainWindow):
 
         self.worker = None
         self._generacion_activa = None
+        self._estado_generacion = 'disponible'
+        self._stop_habilitado = False
         self._estado_controles_generacion = None
         self._seguir_final = True
         self._scroll_programatico = False
@@ -609,6 +612,7 @@ class MainWindow(QMainWindow):
         boton_enviar.setToolTip(
             "Enviar mensaje"
         )
+        boton_enviar.setAccessibleName('Enviar mensaje')
 
         boton_enviar.setStyleSheet(
             """
@@ -712,7 +716,7 @@ class MainWindow(QMainWindow):
         # ==========================================
 
         boton_enviar.clicked.connect(
-            self.enviar_mensaje
+            self._accion_enviar_stop
         )
 
         boton_nueva.clicked.connect(
@@ -943,6 +947,13 @@ class MainWindow(QMainWindow):
 
             return
 
+        try:
+            disponibilidad = getattr(self.controller, 'stop_disponible', None)
+            self._stop_habilitado = bool(disponibilidad()) if disponibilidad else False
+        except Exception as e:
+            self.mostrar_error(str(e))
+            return
+
         generacion_id = uuid4().hex
         conversation_id = self.controller.conversation_id
         performance.iniciar(generacion_id)
@@ -954,6 +965,7 @@ class MainWindow(QMainWindow):
             return
         self._generacion_activa = (generacion_id, conversation_id)
         self._bloquear_controles_generacion()
+        self._establecer_estado_generacion('esperando')
         self.ir_al_final()
 
         # ==========================================
@@ -970,6 +982,7 @@ class MainWindow(QMainWindow):
             prompt,
             "user"
         )
+        self.burbuja_usuario_actual = burbuja_usuario
 
         self.layout_mensajes.insertWidget(
             self.layout_mensajes.count() - 1,
@@ -1010,6 +1023,9 @@ class MainWindow(QMainWindow):
                 conversation_id
             )
             self.worker.fragmento.connect(self.mostrar_fragmento)
+            senal_recepcion = getattr(self.worker, 'recepcion_completada', None)
+            if senal_recepcion is not None:
+                senal_recepcion.connect(self._recepcion_completada)
             self.worker.finished.connect(self._worker_finalizado)
             self._timer_streaming.start()
             self.worker.start()
@@ -1019,6 +1035,7 @@ class MainWindow(QMainWindow):
             self._generacion_activa = None
             self.worker = None
             self._restaurar_controles_generacion()
+            self._establecer_estado_generacion('disponible')
             performance.emitir(generacion_id, "error_inicio")
             self.mostrar_error(str(e))
 
@@ -1031,6 +1048,9 @@ class MainWindow(QMainWindow):
 
         if self._generacion_activa != (generacion_id, conversation_id):
             return
+
+        if self._estado_generacion == 'esperando':
+            self._establecer_estado_generacion('recibiendo')
 
         self._fragmentos_pendientes.append(texto)
         self._texto_respuesta += texto
@@ -1119,6 +1139,46 @@ class MainWindow(QMainWindow):
             control.setEnabled(habilitado)
         self._estado_controles_generacion = None
 
+    def _establecer_estado_generacion(self, estado):
+        self._estado_generacion = estado
+        boton = self.boton_enviar
+        if estado == 'disponible':
+            boton.setText('➤')
+            boton.setToolTip('Enviar mensaje')
+            boton.setAccessibleName('Enviar mensaje')
+        else:
+            boton.setText('…' if estado in ('deteniendo', 'finalizando') else '■')
+            etiquetas = {'esperando': 'Detener generación', 'recibiendo': 'Detener generación',
+                         'deteniendo': 'Deteniendo generación…', 'finalizando': 'Finalizando respuesta…'}
+            texto = etiquetas.get(estado, 'Finalizando respuesta…')
+            if not self._stop_habilitado and estado in ('esperando', 'recibiendo'):
+                texto = 'Detener no está disponible sin migrar la base de datos.'
+            boton.setToolTip(texto)
+            boton.setAccessibleName(texto)
+            boton.setEnabled(self._stop_habilitado and estado in ('esperando', 'recibiendo'))
+
+    def _accion_enviar_stop(self):
+        if self._generacion_activa is None:
+            self.enviar_mensaje()
+            return
+        if self._estado_generacion not in ('esperando', 'recibiendo') or not self._stop_habilitado:
+            return
+        worker = self.worker
+        if worker is None:
+            return
+        try:
+            aceptada = worker.solicitar_cancelacion(*self._generacion_activa)
+        except Exception as exc:
+            self._establecer_estado_generacion('finalizando')
+            self.mostrar_error(str(exc))
+            return
+        self._establecer_estado_generacion('deteniendo' if aceptada else 'finalizando')
+
+    def _recepcion_completada(self, generacion_id, conversation_id):
+        if self._generacion_activa != (generacion_id, conversation_id):
+            return
+        self._establecer_estado_generacion('finalizando')
+
     def _worker_finalizado(self):
         worker = self.sender()
         if worker is None:
@@ -1132,7 +1192,23 @@ class MainWindow(QMainWindow):
             self._texto_respuesta = resultado.texto
             self._fragmentos_pendientes.clear()
         try:
-            if worker.error_mensaje is None:
+            if resultado is not None and resultado.estado in ('cancelada', 'error'):
+                self._timer_streaming.stop()
+                self._capturar_ancla()
+                estado_indicador = ('error_guardado' if worker.error_mensaje and
+                                    worker.error_mensaje.startswith('No se pudo guardar el resultado:')
+                                    else resultado.estado)
+                if resultado.texto:
+                    self.burbuja_ia.actualizar_contenido(resultado.texto)
+                    self.burbuja_ia.establecer_estado_generacion(estado_indicador)
+                else:
+                    self.layout_mensajes.removeWidget(self.burbuja_ia)
+                    self.burbuja_ia.deleteLater()
+                    self.burbuja_usuario_actual.establecer_estado_generacion(estado_indicador)
+                if worker.error_mensaje:
+                    self.mostrar_error(worker.error_mensaje)
+                self._programar_ajuste_navegacion()
+            elif worker.error_mensaje is None:
                 self.generacion_terminada()
             else:
                 self._timer_streaming.stop()
@@ -1149,6 +1225,7 @@ class MainWindow(QMainWindow):
             self._generacion_activa = None
             self.worker = None
             self._restaurar_controles_generacion()
+            self._establecer_estado_generacion('disponible')
             estado = ("cancelada" if resultado is not None and resultado.estado == "cancelada"
                       else "ok" if worker.error_mensaje is None else "error")
             QTimer.singleShot(100, lambda: performance.emitir(identidad[0], estado))
@@ -1378,6 +1455,8 @@ class MainWindow(QMainWindow):
             archivos = db.get_conversation_files(
                 conversation_id
             )
+            consultar_estados = getattr(self.controller, 'estados_generaciones', None)
+            estados = consultar_estados(conversation_id) if consultar_estados else {}
 
             # Agrupar los PDF por el ID del último mensaje
             # existente cuando se adjuntaron.
@@ -1439,6 +1518,8 @@ class MainWindow(QMainWindow):
                         content,
                         role
                     )
+                    if mensaje_id in estados:
+                        burbuja.establecer_estado_generacion(estados[mensaje_id])
 
                     self.layout_mensajes.insertWidget(
                         self.layout_mensajes.count() - 1,

@@ -154,6 +154,16 @@ class GenerationStore:
         with closing(self.db.connect()) as con, con:
             return con.execute("SELECT generation_id,conversation_id,started_at FROM generations WHERE status='generando'").fetchall()
 
+    def estados_por_mensaje(self, conversation_id):
+        """Estados visibles ligados a la respuesta o, si no existe, al prompt."""
+        if not self.disponible():
+            return {}
+        with closing(self.db.connect()) as con:
+            rows = con.execute("""SELECT COALESCE(response_message_id,prompt_message_id),status
+                FROM generations WHERE conversation_id=?
+                AND status IN ('cancelada','interrumpida','error')""", (conversation_id,)).fetchall()
+        return dict(rows)
+
     def _recuperar_abandonadas(self):
         """Solo al adquirir por primera vez el bloqueo exclusivo de la base."""
         with closing(self.db.connect()) as con, con:

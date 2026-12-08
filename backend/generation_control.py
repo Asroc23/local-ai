@@ -20,7 +20,7 @@ class ResultadoGeneracion:
 class ControlRecepcion:
     """Sincroniza la solicitud externa con el bucle propietario del worker."""
 
-    def __init__(self, generacion_id, conversation_id):
+    def __init__(self, generacion_id, conversation_id, al_confirmar=None):
         self.generacion_id = generacion_id
         self.conversation_id = conversation_id
         self._lock = threading.Lock()
@@ -31,6 +31,7 @@ class ControlRecepcion:
         self._confirmada = False
         self._persistida = False
         self._cerrada = False
+        self._al_confirmar = al_confirmar
 
     def solicitar(self, generacion_id, conversation_id):
         with self._lock:
@@ -74,13 +75,17 @@ class ControlRecepcion:
 
     def confirmar_recepcion(self):
         """Confirma el final válido en el hilo que consume el flujo."""
+        callback = None
         with self._lock:
             if not self._cerrada and not self._cancelada:
                 self._confirmada = True
+                callback = self._al_confirmar
                 # A partir de aquí la referencia cancelable ya no cubre
                 # persistencia ni procesamiento posterior.
                 self._loop = None
                 self._tarea = None
+        if callback is not None:
+            callback(self.generacion_id, self.conversation_id)
 
     @property
     def confirmada(self):
@@ -101,3 +106,4 @@ class ControlRecepcion:
             self._cerrada = True
             self._loop = None
             self._tarea = None
+            self._al_confirmar = None
