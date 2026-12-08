@@ -9,8 +9,10 @@ from PySide6.QtCore import (
     QThread,
     Signal,
     Qt,
-    QTimer
+    QTimer,
+    QEvent,
 )
+from PySide6.QtGui import QRegion
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -128,6 +130,9 @@ class ChatWorker(QThread):
 
 class MainWindow(QMainWindow):
 
+    # Margen de tolerancia para pequeños movimientos de rueda y de geometría.
+    UMBRAL_FINAL = 48
+
     def __init__(self):
 
         super().__init__()
@@ -152,6 +157,11 @@ class MainWindow(QMainWindow):
         self.worker = None
         self._generacion_activa = None
         self._estado_controles_generacion = None
+        self._seguir_final = True
+        self._scroll_programatico = False
+        self._version_navegacion = 0
+        self._ancla_lectura = None
+        self._ajuste_pendiente = None
 
         # ==========================================
         # STREAMING SUAVE
@@ -172,6 +182,7 @@ class MainWindow(QMainWindow):
         # ==========================================
 
         self.crear_interfaz()
+        self._iniciar_navegacion()
 
         self.cargar_conversaciones()
 
@@ -720,6 +731,147 @@ class MainWindow(QMainWindow):
 
         self.boton_archivo = boton_archivo
 
+    def _iniciar_navegacion(self):
+        viewport = self.area_mensajes.viewport()
+        self.boton_ir_final = QPushButton("↓", viewport)
+        self.boton_ir_final.setFixedSize(42, 42)
+        self.boton_ir_final.setMask(QRegion(self.boton_ir_final.rect(), QRegion.RegionType.Ellipse))
+        self.boton_ir_final.setToolTip("Ir al final de la conversación")
+        self.boton_ir_final.setAccessibleName("Ir al final de la conversación")
+        self.boton_ir_final.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.boton_ir_final.setStyleSheet("""
+            QPushButton { background: #ffffff; color: #2b7cff;
+                border: 1px solid #cbd5e1; border-radius: 21px;
+                font-size: 22px; font-weight: bold; }
+            QPushButton:hover { background: #eaf2ff; }
+        """)
+        self.boton_ir_final.clicked.connect(self.ir_al_final)
+        self.boton_ir_final.hide()
+        viewport.installEventFilter(self)
+        barra = self.area_mensajes.verticalScrollBar()
+        barra.valueChanged.connect(self._actualizar_boton_final)
+        barra.rangeChanged.connect(self._cambio_rango_scroll)
+        barra.actionTriggered.connect(self._accion_scroll_usuario)
+        barra.sliderMoved.connect(self._slider_movido_usuario)
+        self._timer_navegacion = QTimer(self)
+        self._timer_navegacion.setSingleShot(True)
+        self._timer_navegacion.timeout.connect(self._ejecutar_ajuste_navegacion)
+        self._posicionar_boton_final()
+
+    def eventFilter(self, objeto, evento):
+        if (hasattr(self, "area_mensajes")
+                and objeto is self.area_mensajes.viewport()
+                and evento.type() == QEvent.Type.Resize):
+            self._posicionar_boton_final()
+        return super().eventFilter(objeto, evento)
+
+    def _posicionar_boton_final(self):
+        if not hasattr(self, "boton_ir_final"):
+            return
+        viewport = self.area_mensajes.viewport()
+        boton = self.boton_ir_final
+        boton.move(max(0, (viewport.width() - boton.width()) // 2),
+                   max(0, viewport.height() - boton.height() - 16))
+        boton.raise_()
+
+    def _actualizar_boton_final(self, *args):
+        barra = self.area_mensajes.verticalScrollBar()
+        hay_mensajes = any(
+            isinstance(self.layout_mensajes.itemAt(i).widget(), ChatBubble)
+            for i in range(self.layout_mensajes.count())
+        )
+        self.boton_ir_final.setVisible(
+            hay_mensajes and barra.maximum() > barra.minimum()
+            and barra.maximum() - barra.value() > self.UMBRAL_FINAL
+        )
+
+    def _mover_al_final(self):
+        barra = self.area_mensajes.verticalScrollBar()
+        self._scroll_programatico = True
+        try:
+            barra.setValue(barra.maximum())
+        finally:
+            self._scroll_programatico = False
+        self._actualizar_boton_final()
+
+    def ir_al_final(self):
+        self._version_navegacion += 1
+        self._ancla_lectura = None
+        self._seguir_final = True
+        # Al ocultar un botón enfocado, Qt podría enfocar un mensaje antiguo
+        # y desplazar la vista de vuelta a él.
+        if self.boton_ir_final.hasFocus():
+            self.area_mensajes.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._mover_al_final()
+
+    def _accion_scroll_usuario(self, accion):
+        if not self._scroll_programatico:
+            self._registrar_scroll_usuario(self.area_mensajes.verticalScrollBar().sliderPosition())
+
+    def _slider_movido_usuario(self, posicion):
+        if not self._scroll_programatico:
+            self._registrar_scroll_usuario(posicion)
+
+    def _registrar_scroll_usuario(self, posicion):
+        barra = self.area_mensajes.verticalScrollBar()
+        self._version_navegacion += 1
+        self._ancla_lectura = None
+        self._seguir_final = barra.maximum() - posicion <= self.UMBRAL_FINAL
+
+    def _cambio_rango_scroll(self, minimo, maximo):
+        if self._seguir_final:
+            self._mover_al_final()
+        else:
+            self._restaurar_ancla()
+        self._actualizar_boton_final()
+
+    def _reiniciar_navegacion(self):
+        self._version_navegacion += 1
+        self._timer_navegacion.stop()
+        self._ajuste_pendiente = None
+        self._ancla_lectura = None
+        self._seguir_final = True
+
+    def _programar_ajuste_navegacion(self):
+        self._ajuste_pendiente = (self._version_navegacion,
+                                  self.controller.conversation_id)
+        self._timer_navegacion.start(0)
+
+    def _ejecutar_ajuste_navegacion(self):
+        pendiente = self._ajuste_pendiente
+        self._ajuste_pendiente = None
+        if pendiente != (self._version_navegacion, self.controller.conversation_id):
+            return
+        if self._seguir_final:
+            self._mover_al_final()
+        else:
+            self._restaurar_ancla()
+
+    def _capturar_ancla(self):
+        if self._seguir_final:
+            return
+        valor = self.area_mensajes.verticalScrollBar().value()
+        for i in range(self.layout_mensajes.count()):
+            widget = self.layout_mensajes.itemAt(i).widget()
+            if widget is not None and widget.y() <= valor < widget.y() + widget.height():
+                self._ancla_lectura = (widget, valor - widget.y())
+                return
+        self._ancla_lectura = None
+
+    def _restaurar_ancla(self):
+        if self._ancla_lectura is None:
+            return
+        widget, desplazamiento = self._ancla_lectura
+        if not any(self.layout_mensajes.itemAt(i).widget() is widget
+                   for i in range(self.layout_mensajes.count())):
+            self._ancla_lectura = None
+            return
+        self._scroll_programatico = True
+        try:
+            self.area_mensajes.verticalScrollBar().setValue(widget.y() + desplazamiento)
+        finally:
+            self._scroll_programatico = False
+
     # ==========================================
     # ENVIAR MENSAJE
     # ==========================================
@@ -764,6 +916,7 @@ class MainWindow(QMainWindow):
             return
         self._generacion_activa = (generacion_id, conversation_id)
         self._bloquear_controles_generacion()
+        self.ir_al_final()
 
         # ==========================================
         # LIMPIAR ENTRADA
@@ -801,6 +954,7 @@ class MainWindow(QMainWindow):
             self.layout_mensajes.count() - 1,
             self.burbuja_ia
         )
+        self._programar_ajuste_navegacion()
 
         # ==========================================
         # DESACTIVAR BOTÓN
@@ -862,12 +1016,8 @@ class MainWindow(QMainWindow):
             texto
         )
 
-        # Desplazar una sola vez por lote, no por fragmento.
-        barra = self.area_mensajes.verticalScrollBar()
-
-        barra.setValue(
-            barra.maximum()
-        )
+        if self._seguir_final:
+            self._mover_al_final()
     # ==========================================
     # GENERACIÓN TERMINADA
     # ==========================================
@@ -880,6 +1030,7 @@ class MainWindow(QMainWindow):
         self.actualizar_streaming()
 
         # Aplicar el formato Markdown definitivo una sola vez.
+        self._capturar_ancla()
         generacion_id = self._generacion_activa[0]
         self.burbuja_ia.mensaje._perf_generacion = generacion_id
         with performance.medir(generacion_id, "render_final_ms"):
@@ -896,13 +1047,7 @@ class MainWindow(QMainWindow):
 
         self.entrada.setFocus()
 
-        # Mantener visible el final de la respuesta.
-        QTimer.singleShot(
-            0,
-            lambda: self.area_mensajes.verticalScrollBar().setValue(
-                self.area_mensajes.verticalScrollBar().maximum()
-            )
-        )
+        self._programar_ajuste_navegacion()
     # ==========================================
     # ERROR
     # ==========================================
@@ -949,10 +1094,12 @@ class MainWindow(QMainWindow):
             else:
                 self._timer_streaming.stop()
                 self.actualizar_streaming()
+                self._capturar_ancla()
                 self.burbuja_ia.mensaje._perf_generacion = identidad[0]
                 with performance.medir(identidad[0], "render_final_ms"):
                     self.burbuja_ia.actualizar_contenido(self._texto_respuesta)
                 self.mostrar_error(worker.error_mensaje)
+                self._programar_ajuste_navegacion()
         finally:
             self._timer_streaming.stop()
             self.controller.finalizar_generacion(*identidad)
@@ -989,6 +1136,7 @@ class MainWindow(QMainWindow):
             conversation_id = (
                 self.controller.nueva_conversacion()
             )
+            self._reiniciar_navegacion()
 
             # ==========================================
             # LIMPIAR CHAT
@@ -1140,6 +1288,8 @@ class MainWindow(QMainWindow):
 
                 return
 
+            self._reiniciar_navegacion()
+
             # ==========================================
             # LIMPIAR MENSAJES
             # ==========================================
@@ -1275,13 +1425,7 @@ class MainWindow(QMainWindow):
             # IR AL FINAL
             # ==========================================
 
-            barra = (
-                self.area_mensajes.verticalScrollBar()
-            )
-
-            barra.setValue(
-                barra.maximum()
-            )
+            self._programar_ajuste_navegacion()
 
         except Exception as e:
 
@@ -1373,6 +1517,7 @@ class MainWindow(QMainWindow):
             ):
 
                 self.controller.conversation_id = None
+                self._reiniciar_navegacion()
 
                 self.controller.messages = [
                     self.controller.system_message.copy()
