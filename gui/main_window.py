@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QLabel,
     QListWidget,
+    QListView,
+    QStyledItemDelegate,
     QMessageBox,
     QInputDialog,
     QScrollArea,
@@ -51,6 +53,15 @@ SYSTEM_MESSAGE = {
         "Mantén el contexto de la conversación."
     )
 }
+
+
+class DelegadoHistorial(QStyledItemDelegate):
+    """Limita la anchura de cada elemento al área visible del historial."""
+
+    def sizeHint(self, option, index):
+        tamano = super().sizeHint(option, index)
+        tamano.setWidth(min(tamano.width(), max(1, self.parent().viewport().width())))
+        return tamano
 
 
 # ==========================================
@@ -228,6 +239,10 @@ class MainWindow(QMainWindow):
         boton_memorias.setObjectName("boton_secundario")
 
         historial = QListWidget()
+        historial.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        historial.setTextElideMode(Qt.TextElideMode.ElideRight)
+        historial.setResizeMode(QListView.ResizeMode.Adjust)
+        historial.setItemDelegate(DelegadoHistorial(historial))
 
         historial.setObjectName(
             "historial"
@@ -1089,6 +1104,7 @@ class MainWindow(QMainWindow):
                     Qt.UserRole,
                     conversation_id
                 )
+                elemento.setToolTip(titulo)
 
         except Exception as e:
 

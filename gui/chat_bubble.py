@@ -4,13 +4,14 @@
 # ==========================================
 
 import re
+import math
 import markdown
 import html as html_lib
 from html.parser import HTMLParser
 from gui import performance
 
 from PySide6.QtCore import Qt, QTimer, QMimeData
-from PySide6.QtGui import QPixmap, QTextDocument, QTextCursor
+from PySide6.QtGui import QPixmap, QTextDocument, QTextCursor, QTextLength, QTextOption, QTextTable, QFontMetricsF
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
@@ -275,31 +276,29 @@ class BloqueCodigo(QFrame):
         self.editor.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
-
-
-        # Calcular la altura según la cantidad de líneas.
-        # Así el código será legible sin ocupar espacio
-        # innecesario en bloques pequeños.
-        cantidad_lineas = max(
-            1,
-            self.editor.document().blockCount()
-        )
-
-        altura_linea = self.editor.fontMetrics().lineSpacing()
-
-        altura_codigo = (
-            cantidad_lineas * altura_linea + 28
-        )
-
-        altura_codigo = max(
-            100,
-            min(altura_codigo, 420)
-        )
-
-        self.editor.setMinimumHeight(altura_codigo)
-        self.editor.setMaximumHeight(altura_codigo)
-
         layout.addWidget(self.editor)
+        self.temporizador_ajuste = QTimer(self)
+        self.temporizador_ajuste.setSingleShot(True)
+        self.temporizador_ajuste.timeout.connect(self.ajustar_altura)
+        self.editor.horizontalScrollBar().rangeChanged.connect(self._programar_ajuste)
+        self.ajustar_altura()
+        self.temporizador_ajuste.start(0)
+
+    def _programar_ajuste(self, *args):
+        self.temporizador_ajuste.start(0)
+
+    def ajustar_altura(self):
+        editor = self.editor
+        lineas = max(1, editor.document().blockCount())
+        margen = editor.document().documentMargin()
+        barra = editor.horizontalScrollBar()
+        altura_barra = barra.sizeHint().height() if barra.maximum() > 0 else 0
+        altura_linea = math.ceil(QFontMetricsF(editor.font()).lineSpacing())
+        altura = (lineas * altura_linea + 2 * margen
+                  + 2 * editor.frameWidth() + altura_barra + 8)
+        altura = max(100, min(int(altura), 420))
+        if editor.minimumHeight() != altura or editor.maximumHeight() != altura:
+            editor.setFixedHeight(altura)
 
 
     def copiar_codigo(self):
@@ -357,6 +356,9 @@ class BloqueTabla(QFrame):
         lector = _LectorCeldasTabla()
         lector.feed(tabla_html)
         self.texto_plano = lector.texto_tabulado()
+        self.filas = [["".join(celda) for celda in fila] for fila in lector.filas]
+        self._pesos_tabla = None
+        self._clave_pesos = None
         self.setObjectName("bloqueTabla")
         self.setStyleSheet("""
             QFrame#bloqueTabla { background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; }
@@ -380,8 +382,11 @@ class BloqueTabla(QFrame):
         self.navegador.setOpenExternalLinks(False)
         self.navegador.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.navegador.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.navegador.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self.navegador.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
         self.navegador.setHtml(tabla_html)
+        opcion = self.navegador.document().defaultTextOption()
+        opcion.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.navegador.document().setDefaultTextOption(opcion)
         layout.addWidget(self.navegador)
         self.temporizador_copia = QTimer(self)
         self.temporizador_copia.setSingleShot(True)
@@ -404,12 +409,41 @@ class BloqueTabla(QFrame):
 
     def ajustar_altura(self):
         documento = self.navegador.document()
-        # Respetar el ancho mínimo natural para permitir desplazamiento horizontal.
-        documento.setTextWidth(-1)
-        ancho = max(self.navegador.viewport().width(), documento.idealWidth())
+        tablas = [f for f in documento.rootFrame().childFrames() if isinstance(f, QTextTable)]
+        if not tablas:
+            return
+        tabla = tablas[0]
+        columnas = tabla.columns()
+        if not columnas:
+            return
+        disponible = max(1, self.navegador.viewport().width() - 2)
+        # Las tablas con muchas columnas mantienen un ancho mínimo por columna.
+        ancho = max(disponible, columnas * 110)
+        clave = (columnas, self.navegador.font().toString())
+        if self._clave_pesos != clave:
+            metricas = self.navegador.fontMetrics()
+            self._pesos_tabla = [
+                max(110, min(320, max(
+                    (metricas.horizontalAdvance(fila[columna])
+                     for fila in self.filas if columna < len(fila)), default=0
+                ) + 24))
+                for columna in range(columnas)
+            ]
+            self._clave_pesos = clave
+        pesos = self._pesos_tabla
+        extra = max(0, ancho - columnas * 110)
+        suma = sum(pesos)
+        porcentajes = [(110 + extra * peso / suma) * 100 / ancho for peso in pesos]
+        formato = tabla.format()
+        formato.setColumnWidthConstraints([
+            QTextLength(QTextLength.Type.PercentageLength, porcentaje)
+            for porcentaje in porcentajes
+        ])
+        tabla.setFormat(formato)
         documento.setTextWidth(ancho)
         altura = min(420, max(60, int(documento.size().height()) + 28))
-        self.navegador.setFixedHeight(altura)
+        if self.navegador.minimumHeight() != altura or self.navegador.maximumHeight() != altura:
+            self.navegador.setFixedHeight(altura)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
