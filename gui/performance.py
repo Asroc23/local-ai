@@ -89,16 +89,21 @@ def emitir(generacion_id, estado):
         marcas = sesion["marcas"]
         envio = sesion["envio"]
         medidas = sesion["medidas"].copy()
-        for nombre in ("primer_fragmento", "ultimo_fragmento", "fin_recepcion", "fin_worker", "primer_ajuste"):
+        for nombre in ("inicio_worker", "inicio_recepcion", "primer_fragmento", "ultimo_fragmento", "fin_recepcion", "persistencia", "finalizacion_visual", "puntos_ocultos", "escritura_habilitada", "envio_disponible", "inicio_memoria", "fin_memoria", "inicio_resumen", "fin_resumen", "fin_worker", "fin_worker_memoria", "fin_worker_resumen", "primer_ajuste"):
             if nombre in marcas:
                 medidas[nombre + "_desde_envio_ms"] = (marcas[nombre] - envio) * 1000
         for nombre, inicio, fin in (
             ("recepcion_ms", "inicio_recepcion", "fin_recepcion"),
             ("entre_fragmentos_ms", "primer_fragmento", "ultimo_fragmento"),
             ("worker_ms", "inicio_worker", "fin_worker"),
+            ("persistencia_a_escritura_ms", "persistencia", "escritura_habilitada"),
+            ("persistencia_a_finalizacion_visual_ms", "persistencia", "finalizacion_visual"),
+            ("persistencia_a_envio_disponible_ms", "persistencia", "envio_disponible"),
         ):
             if inicio in marcas and fin in marcas:
                 medidas[nombre] = (marcas[fin] - marcas[inicio]) * 1000
+        if "inicio_worker" in marcas:
+            medidas["espera_solicitud_ms"] = (marcas["inicio_worker"] - envio) * 1000
         campos = " ".join(f"{clave}={valor:.3f}" if isinstance(valor, float) else f"{clave}={valor}"
                           for clave, valor in sorted(medidas.items()))
         _LOG.warning("LOCAL_AI_PERF generacion=%s estado=%s %s", generacion_id, estado, campos)

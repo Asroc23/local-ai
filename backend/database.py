@@ -1,5 +1,6 @@
 import sqlite3
 import os
+import warnings
 from backend.database_lock import adquirir
 
 class DatabaseError(Exception):
@@ -30,6 +31,14 @@ class Database:
     def close(self):
         self._database_lock = None
 
+    def migrar_frontera_resumen(self):
+        """Migración explícita, atómica e idempotente de la frontera de resumen."""
+        with self.connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            columnas = {fila[1] for fila in connection.execute('PRAGMA table_info(conversations)')}
+            if 'summary_last_message_id' not in columnas:
+                connection.execute('ALTER TABLE conversations ADD COLUMN summary_last_message_id INTEGER DEFAULT NULL')
+
     # ==========================================
     # CONEXIÓN
     # ==========================================
@@ -56,6 +65,8 @@ class Database:
 
         with self.connect() as connection:
 
+            connection.execute('BEGIN IMMEDIATE')
+
             cursor = connection.cursor()
 
             # ==========================================
@@ -72,6 +83,8 @@ class Database:
                     summary TEXT DEFAULT '',
 
                     summary_message_count INTEGER DEFAULT 0,
+
+                    summary_last_message_id INTEGER DEFAULT NULL,
 
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
@@ -110,6 +123,9 @@ class Database:
                     ALTER TABLE conversations
                     ADD COLUMN summary_message_count INTEGER DEFAULT 0
                 """)
+
+            if "summary_last_message_id" not in columns:
+                warnings.warn('La base necesita la migración explícita de frontera de resumen; la lectura conserva todo el historial.', RuntimeWarning)
 
             # ==========================================
             # TABLA DE MENSAJES

@@ -26,7 +26,7 @@ class ResultadoGeneracion:
 class ControlRecepcion:
     """Sincroniza la solicitud externa con el bucle propietario del worker."""
 
-    def __init__(self, generacion_id, conversation_id, al_confirmar=None):
+    def __init__(self, generacion_id, conversation_id, al_confirmar=None, al_persistir=None):
         self.generacion_id = generacion_id
         self.conversation_id = conversation_id
         self._lock = threading.Lock()
@@ -39,6 +39,7 @@ class ControlRecepcion:
         self._persistida = False
         self._cerrada = False
         self._al_confirmar = al_confirmar
+        self._al_persistir = al_persistir
         self._incidencia_limpieza = None
 
     def solicitar(self, generacion_id, conversation_id):
@@ -125,8 +126,13 @@ class ControlRecepcion:
             return self._confirmada
 
     def marcar_persistida(self):
+        callback = None
         with self._lock:
-            self._persistida = True
+            if not self._persistida:
+                self._persistida = True
+                callback = self._al_persistir
+        if callback is not None:
+            callback(self.generacion_id, self.conversation_id)
 
     @property
     def persistida(self):

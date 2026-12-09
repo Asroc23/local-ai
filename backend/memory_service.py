@@ -32,7 +32,7 @@ class MemoryService:
     def cargar_memoria(
         self,
         conversation_id,
-        max_messages=20
+        max_messages=None
     ):
 
         return self.memory.cargar_memoria(
@@ -47,7 +47,7 @@ class MemoryService:
     def limitar_memoria(
         self,
         messages,
-        max_messages=20
+        max_messages=None
     ):
 
         return self.memory.limitar_memoria(

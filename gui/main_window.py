@@ -3,6 +3,7 @@
 # ==========================================
 
 import asyncio
+import threading
 from dataclasses import replace
 from contextlib import aclosing
 from uuid import uuid4
@@ -38,6 +39,8 @@ from PySide6.QtWidgets import (
 from gui.controller import GUIController
 from gui import performance
 from backend.generation_control import CONTROL_ACTUAL, ControlRecepcion, ResultadoGeneracion
+from backend.secondary_coordinator import Coordinador, Trabajo
+from backend.summary_work import capturar_trabajo_memoria
 from backend.lmstudio_errors import LMStudioProtocolError, LMStudioTimeout
 from gui.memory_window import MemoryWindow
 from gui.chat_bubble import ChatBubble
@@ -78,6 +81,7 @@ class ChatWorker(QThread):
 
     fragmento = Signal(str, object, str)
     recepcion_completada = Signal(str, object)
+    principal_persistida = Signal(str, object)
 
     def __init__(
         self,
@@ -96,7 +100,15 @@ class ChatWorker(QThread):
         self.error_mensaje = None
         self.resultado = None
         self._fragmentos_recibidos = []
-        self._control_recepcion = ControlRecepcion(generacion_id, conversation_id, self.recepcion_completada.emit)
+        self.solo_principal = False
+        self.datos_principal = {}
+        self._control_recepcion = ControlRecepcion(generacion_id, conversation_id, self.recepcion_completada.emit,
+                                                   self._notificar_persistencia)
+
+    def _notificar_persistencia(self, generacion_id, conversation_id):
+        performance.marca(generacion_id, "persistencia")
+        if not self.solo_principal:
+            self.principal_persistida.emit(generacion_id, conversation_id)
 
     def solicitar_cancelacion(self, generacion_id, conversation_id):
         return self._control_recepcion.solicitar(generacion_id, conversation_id)
@@ -106,9 +118,13 @@ class ChatWorker(QThread):
         performance.marca(self.generacion_id, "inicio_worker")
 
         async def consumir():
-            async with aclosing(self.controller.enviar_mensaje(
-                self.prompt, self.generacion_id, self.conversation_id
-            )) as flujo:
+            if self.solo_principal:
+                generador = self.controller._generar_principal(
+                    self.prompt, self.generacion_id, self.conversation_id, self.datos_principal)
+            else:
+                generador = self.controller.enviar_mensaje(
+                    self.prompt, self.generacion_id, self.conversation_id)
+            async with aclosing(generador) as flujo:
                 async for texto in flujo:
                     self._fragmentos_recibidos.append(texto)
                     self.fragmento.emit(self.generacion_id, self.conversation_id, texto)
@@ -210,12 +226,69 @@ class ChatWorker(QThread):
             )
         finally:
             self._control_recepcion.cerrar()
+            if (self.solo_principal and self.resultado is not None
+                    and self.resultado.estado == 'completa' and self.resultado.persistida
+                    and not self.resultado.error_persistencia):
+                self.principal_persistida.emit(self.generacion_id, self.conversation_id)
             performance.marca(self.generacion_id, "fin_worker")
 
 
 # ==========================================
 # VENTANA PRINCIPAL
 # ==========================================
+
+class SecondaryWorker(QThread):
+    def __init__(self, controller, trabajo):
+        super().__init__()
+        self.controller = controller
+        self.trabajo = trabajo
+        self.error = None
+        self.resultado = None
+        self.cancelada = False
+        self._lock_cancelacion = threading.Lock()
+        self._loop = None
+        self._tarea = None
+        self._solicitada = False
+
+    def solicitar_cancelacion(self):
+        with self._lock_cancelacion:
+            self._solicitada = True
+            if self._loop is not None and self._tarea is not None:
+                try:
+                    self._loop.call_soon_threadsafe(self._tarea.cancel)
+                except RuntimeError:
+                    pass
+
+    def run(self):
+        tipo, generacion = self.trabajo.tipo, self.trabajo.generacion_id
+        performance.marca(generacion, 'inicio_' + tipo)
+
+        async def ejecutar():
+            with self._lock_cancelacion:
+                self._loop = asyncio.get_running_loop()
+                self._tarea = asyncio.current_task()
+                solicitada = self._solicitada
+            if solicitada:
+                raise asyncio.CancelledError()
+            if tipo == 'memoria':
+                trabajo, migrada, captura = self.trabajo.datos
+                await self.controller._extraer_memoria(trabajo, migrada, captura, True)
+            else:
+                self.resultado = await self.controller._actualizar_resumen(self.trabajo)
+
+        try:
+            asyncio.run(ejecutar())
+        except asyncio.CancelledError:
+            self.cancelada = True
+        except Exception as exc:
+            self.error = str(exc)
+        finally:
+            with self._lock_cancelacion:
+                self._loop = None
+                self._tarea = None
+            performance.marca(generacion, 'fin_' + tipo)
+
+
 
 class MainWindow(QMainWindow):
 
@@ -244,6 +317,11 @@ class MainWindow(QMainWindow):
         )
 
         self.worker = None
+        self.coordinador = Coordinador()
+        self._trabajo_actual = None
+        self._worker_secundario = None
+        self._cerrando = False
+        self._metricas_secundarias = {}
         self._generacion_activa = None
         self._estado_generacion = 'disponible'
         self._stop_habilitado = False
@@ -970,6 +1048,8 @@ class MainWindow(QMainWindow):
 
     def enviar_mensaje(self):
 
+        if self._cerrando:
+            return
         if self._generacion_activa is not None:
             return
 
@@ -1006,13 +1086,14 @@ class MainWindow(QMainWindow):
 
         generacion_id = uuid4().hex
         conversation_id = self.controller.conversation_id
-        performance.iniciar(generacion_id)
-        try:
-            self.controller.iniciar_generacion(generacion_id, conversation_id)
-        except Exception as e:
-            performance.emitir(generacion_id, "error_inicio")
-            self.mostrar_error(str(e))
+        trabajo = Trabajo('principal', generacion_id, conversation_id, prompt)
+        if not self.coordinador.agregar(trabajo):
+            self.mostrar_error('No se pudo programar la solicitud.')
             return
+        if self._trabajo_actual is not None:
+            self._stop_habilitado = True
+            self.statusBar().showMessage('Solicitud en espera.')
+        performance.iniciar(generacion_id)
         self._generacion_activa = (generacion_id, conversation_id)
         self._bloquear_controles_generacion()
         self._establecer_estado_generacion('esperando')
@@ -1061,21 +1142,40 @@ class MainWindow(QMainWindow):
         # DESACTIVAR BOTÓN
         # ==========================================
 
-        # ==========================================
-        # CREAR WORKER
-        # ==========================================
+        self._iniciar_siguiente()
 
+    def _iniciar_siguiente(self):
+        if self._cerrando:
+            self._completar_cierre_si_seguro()
+            return
+        trabajo = self.coordinador.siguiente()
+        if trabajo is None:
+            return
+        self._trabajo_actual = trabajo
+        if trabajo.tipo != 'principal':
+            worker = SecondaryWorker(self.controller, trabajo)
+            self._worker_secundario = worker
+            worker.finished.connect(self._secundario_finalizado)
+            worker.start()
+            return
+        generacion_id, conversation_id = trabajo.generacion_id, trabajo.conversation_id
         try:
-            self.worker = ChatWorker(
-                self.controller,
-                prompt,
-                generacion_id,
-                conversation_id
-            )
+            disponibilidad = getattr(self.controller, 'stop_disponible', None)
+            self._stop_habilitado = bool(disponibilidad()) if disponibilidad else False
+            self._establecer_estado_generacion('esperando')
+            if self.statusBar().currentMessage() == 'Solicitud en espera.':
+                self.statusBar().clearMessage()
+            self.controller.iniciar_generacion(generacion_id, conversation_id)
+            self.worker = ChatWorker(self.controller, trabajo.datos, generacion_id, conversation_id)
+            self.worker.solo_principal = (hasattr(self.controller, '_generar_principal')
+                                          and hasattr(self.controller, 'command_service'))
             self.worker.fragmento.connect(self.mostrar_fragmento)
-            senal_recepcion = getattr(self.worker, 'recepcion_completada', None)
-            if senal_recepcion is not None:
-                senal_recepcion.connect(self._recepcion_completada)
+            senal = getattr(self.worker, 'recepcion_completada', None)
+            if senal is not None:
+                senal.connect(self._recepcion_completada)
+            senal = getattr(self.worker, 'principal_persistida', None)
+            if senal is not None:
+                senal.connect(self._principal_persistida)
             self.worker.finished.connect(self._worker_finalizado)
             self._timer_streaming.start()
             self.worker.start()
@@ -1084,10 +1184,89 @@ class MainWindow(QMainWindow):
             self.controller.finalizar_generacion(generacion_id, conversation_id)
             self._generacion_activa = None
             self.worker = None
+            self.coordinador.terminar(trabajo)
+            self._trabajo_actual = None
             self._restaurar_controles_generacion()
             self._establecer_estado_generacion('disponible')
             performance.emitir(generacion_id, "error_inicio")
             self.mostrar_error(str(e))
+            self._iniciar_siguiente()
+
+    def _secundario_finalizado(self):
+        worker = self.sender()
+        if worker is not self._worker_secundario:
+            return
+        trabajo = worker.trabajo
+        performance.marca(trabajo.generacion_id, "fin_worker_" + trabajo.tipo)
+        self._worker_secundario = None
+        self.coordinador.terminar(trabajo)
+        self._trabajo_actual = None
+        if (trabajo.tipo == 'resumen' and worker.resultado is not None
+                and self._generacion_activa is None
+                and self.controller.conversation_id == trabajo.conversation_id
+                and self.controller.messages == trabajo.datos):
+            self.controller.messages = worker.resultado
+        if worker.error:
+            self.statusBar().showMessage('No se completó el procesamiento de ' + trabajo.tipo + '.', 10000)
+        self._terminar_metrica_secundaria(trabajo)
+        worker.deleteLater()
+        self._iniciar_siguiente()
+
+    def _terminar_metrica_secundaria(self, trabajo):
+        generacion = trabajo.generacion_id
+        if generacion in self._metricas_secundarias:
+            self._metricas_secundarias[generacion] -= 1
+            if self._metricas_secundarias[generacion] <= 0:
+                del self._metricas_secundarias[generacion]
+                QTimer.singleShot(100, lambda: performance.emitir(generacion, "ok"))
+
+    def _principal_persistida(self, generacion_id, conversation_id):
+        identidad = (generacion_id, conversation_id)
+        worker = self.worker
+        if (self._generacion_activa != identidad or worker is None
+                or (worker.generacion_id, worker.conversation_id) != identidad):
+            return
+        datos = getattr(worker, 'datos_principal', {})
+        resultado = getattr(worker, 'resultado', None)
+        if resultado is None:
+            return
+        self._texto_respuesta = resultado.texto
+        self._fragmentos_pendientes.clear()
+        self.generacion_terminada()
+        performance.marca(generacion_id, "finalizacion_visual")
+        performance.marca(generacion_id, "puntos_ocultos")
+        if datos.get('completa') and not self._cerrando:
+            memoria = Trabajo('memoria', generacion_id, conversation_id, datos['prompt'])
+            resumen = Trabajo('resumen', generacion_id, conversation_id,
+                              [m.copy() for m in self.controller.messages])
+            secundarios = [resumen]
+            try:
+                db = getattr(self.controller.conversation, 'db', None)
+                if db is not None and callable(getattr(db, 'connect', None)):
+                    captura = capturar_trabajo_memoria(db, generacion_id, conversation_id,
+                                                      datos['prompt'], datos['migrada'])
+                    if captura is not None:
+                        secundarios.insert(0, Trabajo('memoria', generacion_id, conversation_id,
+                                                     (memoria, datos['migrada'], captura)))
+                    else:
+                        self.statusBar().showMessage('Se descartó el trabajo de memoria sin contexto vigente.', 10000)
+                else:
+                    secundarios.insert(0, Trabajo('memoria', generacion_id, conversation_id,
+                                                 (memoria, datos['migrada'], None)))
+            except Exception:
+                self.statusBar().showMessage('No se pudo capturar el trabajo de memoria.', 10000)
+            for trabajo in secundarios:
+                if not self.coordinador.agregar(trabajo):
+                    self.statusBar().showMessage('No se pudo programar el trabajo de ' + trabajo.tipo + '.', 10000)
+                else:
+                    self._metricas_secundarias[generacion_id] = self._metricas_secundarias.get(generacion_id, 0) + 1
+        self.controller.finalizar_generacion(*identidad)
+        self._generacion_activa = None
+        if not self._cerrando:
+            self._restaurar_controles_generacion()
+            performance.marca(generacion_id, 'escritura_habilitada')
+            self._establecer_estado_generacion('disponible')
+            performance.marca(generacion_id, 'envio_disponible')
 
     # ==========================================
     # STREAMING SUAVE
@@ -1213,6 +1392,18 @@ class MainWindow(QMainWindow):
             return
         if self._estado_generacion not in ('esperando', 'recibiendo') or not self._stop_habilitado:
             return
+        pendiente = self.coordinador.cancelar_pendiente(*self._generacion_activa)
+        if pendiente is not None:
+            self._timer_streaming.stop()
+            self.layout_mensajes.removeWidget(self.burbuja_ia)
+            self.burbuja_ia.deleteLater()
+            self.burbuja_usuario_actual.establecer_estado_generacion('cancelada', None)
+            self._generacion_activa = None
+            self._restaurar_controles_generacion()
+            self._establecer_estado_generacion('disponible')
+            performance.emitir(pendiente.generacion_id, 'cancelada_en_espera')
+            self.statusBar().showMessage('Solicitud en espera cancelada.', 5000)
+            return
         worker = self.worker
         if worker is None:
             return
@@ -1234,7 +1425,22 @@ class MainWindow(QMainWindow):
         if worker is None:
             return
         identidad = (worker.generacion_id, worker.conversation_id)
-        if worker is not self.worker or identidad != self._generacion_activa:
+        performance.marca(identidad[0], "fin_worker")
+        if worker is not self.worker:
+            return
+        if identidad != self._generacion_activa:
+            self.worker = None
+            if self._trabajo_actual is not None:
+                self.coordinador.terminar(self._trabajo_actual)
+                self._trabajo_actual = None
+            resultado = getattr(worker, 'resultado', None)
+            estado = 'ok' if resultado is not None and resultado.estado == 'completa' else 'error'
+            if resultado is not None:
+                performance.valor(identidad[0], 'estado_principal', resultado.estado)
+            if identidad[0] not in self._metricas_secundarias:
+                QTimer.singleShot(100, lambda: performance.emitir(identidad[0], estado))
+            worker.deleteLater()
+            self._iniciar_siguiente()
             return
         resultado = getattr(worker, "resultado", None)
         if resultado is not None and (resultado.generacion_id, resultado.conversation_id) == identidad:
@@ -1298,22 +1504,53 @@ class MainWindow(QMainWindow):
             self.controller.finalizar_generacion(*identidad)
             self._generacion_activa = None
             self.worker = None
-            self._restaurar_controles_generacion()
-            self._establecer_estado_generacion('disponible')
+            if self._trabajo_actual is not None:
+                self.coordinador.terminar(self._trabajo_actual)
+                self._trabajo_actual = None
+            if not self._cerrando:
+                self._restaurar_controles_generacion()
+                self._establecer_estado_generacion('disponible')
             estado = ("cancelada" if resultado is not None and resultado.estado == "cancelada"
                       else "ok" if worker.error_mensaje is None else "error")
             if resultado is not None:
                 performance.valor(identidad[0], 'estado_principal', resultado.estado)
             QTimer.singleShot(100, lambda: performance.emitir(identidad[0], estado))
             worker.deleteLater()
+            self._iniciar_siguiente()
+
+    def _completar_cierre_si_seguro(self):
+        if (self._cerrando and self._trabajo_actual is None
+                and self.worker is None and self._worker_secundario is None):
+            QTimer.singleShot(0, self.close)
 
     def closeEvent(self, event):
-        if self._generacion_activa is not None:
+        if self._trabajo_actual is not None or self.worker is not None or self._worker_secundario is not None:
             event.ignore()
-            QMessageBox.information(
-                self, "Generación en curso",
-                "Espera a que termine la respuesta antes de cerrar Local AI."
-            )
+            if not self._cerrando:
+                self._cerrando = True
+                descartados, activa = self.coordinador.cerrar()
+                for trabajo in descartados:
+                    if trabajo.tipo == 'principal':
+                        performance.emitir(trabajo.generacion_id, 'descartada')
+                        if self._generacion_activa == (trabajo.generacion_id, trabajo.conversation_id):
+                            self._generacion_activa = None
+                    else:
+                        self._terminar_metrica_secundaria(trabajo)
+                self.setWindowTitle('Local AI — cerrando…')
+                self.statusBar().showMessage(
+                    f'Cierre en progreso. Trabajos pendientes descartados: {len(descartados)}.')
+                self.entrada.setEnabled(False)
+                self.boton_enviar.setEnabled(False)
+                self.boton_nueva.setEnabled(False)
+                self.historial.setEnabled(False)
+                self.boton_eliminar.setEnabled(False)
+                self.boton_archivo.setEnabled(False)
+                if activa is not None and activa.tipo == 'principal' and self.worker is not None:
+                    cancelar = getattr(self.worker, 'solicitar_cancelacion', None)
+                    if cancelar is not None:
+                        cancelar(activa.generacion_id, activa.conversation_id)
+                elif self._worker_secundario is not None:
+                    self._worker_secundario.solicitar_cancelacion()
             return
         super().closeEvent(event)
         if event.isAccepted():
@@ -1709,6 +1946,15 @@ class MainWindow(QMainWindow):
                     conversation_id
                 )
             )
+
+            if eliminado:
+                descartados = self.coordinador.descartar_conversacion(conversation_id)
+                for trabajo in descartados:
+                    if trabajo.tipo != 'principal':
+                        self._terminar_metrica_secundaria(trabajo)
+                if descartados:
+                    self.statusBar().showMessage(
+                        f'Se descartaron {len(descartados)} trabajos pendientes de la conversación eliminada.', 10000)
 
             if not eliminado:
 

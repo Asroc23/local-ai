@@ -70,7 +70,7 @@ La base predeterminada es `data/conversations.db` (se crea al iniciar `Database`
 
 | Tabla | Datos principales |
 | --- | --- |
-| `conversations` | `id`, `title`, `summary`, `summary_message_count`, `created_at`. |
+| `conversations` | `id`, `title`, `summary`, `summary_message_count`, `summary_last_message_id`, `created_at`. |
 | `messages` | `id`, `conversation_id`, `role`, `content`, `created_at`. Roles usados por la app: `user` y `assistant`. |
 | `memory` | `id`, `category`, `key`, `value`, `importance`, `created_at`, `updated_at`. |
 | `generations` | Identificadores de generación, conversación y mensajes; estado, fechas y `error_type`. El esquema de generaciones es versión 1. |
@@ -79,8 +79,8 @@ El archivo `.env` y `data/` están excluidos por `.gitignore`; no incluir secret
 
 ## Contexto y memoria
 
-- En una conversación abierta, `Memory.cargar_memoria` agrega el resumen persistido al mensaje `system`, carga mensajes `user`/`assistant`, limita el historial y evita roles consecutivos iguales.
-- Durante el intercambio, `Memory.limitar_memoria` conserva el system prompt y hasta 20 mensajes de historial en RAM.
+- En una conversación abierta, `Memory.cargar_memoria` agrega el resumen persistido al mensaje `system` y conserva en orden los mensajes pendientes, incluidos roles consecutivos e historiales que empiezan con `assistant`.
+- Durante el intercambio, `Memory.limitar_memoria` conserva el mensaje de sistema y los mensajes de contexto solicitados; no descarta automáticamente el historial pendiente al llegar a 20.
 - Después de una respuesta correcta, `MemoryExtractor.analizar` procesa el mensaje escrito por el usuario. Las categorías que el prompt propone son `preferencias`, `proyectos`, `configuracion`, `objetivos`, `aprendizaje` e `informacion_personal`; importancia de 1 a 5.
 - La extracción solo comprueba estructura/campos e importancia. La categoría no se valida contra una lista permitida en Python.
 - `Memory.guardar_memoria_automatica` inserta o actualiza según coincidencia exacta de categoría y clave.
@@ -135,8 +135,55 @@ El timeout de resumen tiene cobertura controlada, pero no se probó con LM Studi
 
 ## Límites y puntos útiles para mejoras
 
+### Integridad de resúmenes y preparación de UI.6
+
+`summary_message_count` conserva su significado histórico: cantidad total de mensajes de usuario y asistente persistidos al capturar el historial de la última actualización, incluidos prompts excluidos del contexto. `summary_last_message_id` identifica la última fila efectivamente resumida. Las bases nuevas incorporan la columna nullable; las bases existentes sin ella conservan lectura y requieren llamar explícitamente a `Database.migrar_frontera_resumen()` para actualizar resúmenes. El resumen, el contador y la frontera se guardan juntos mediante una actualización condicional, sin mantener abierta una transacción durante la inferencia. Las capturas obsoletas, o de conversaciones eliminadas, se descartan. Si llegan mensajes durante la inferencia, permanecen en SQLite y se incluyen en el contexto devuelto por esa actualización.
+
+Los resúmenes históricos no tienen una frontera fiable y mantienen la nueva columna en NULL: se conserva todo el historial válido aunque pueda repetirse información, hasta una actualización confirmada. Las nuevas compactaciones no atraviesan turnos incompletos y mantienen al menos 20 mensajes pendientes. La reconstrucción de GUI y CLI incluye los mensajes pendientes sin recortarlos a 20; la capacidad efectiva de contexto depende del modelo y no se conoce universalmente. Una frontera histórica explícita puede dejar una respuesta de asistente al inicio: se conserva su rol, aunque no se ha comprobado que todas las plantillas de modelos acepten esa secuencia.
+
+Los mensajes consecutivos con el mismo rol se conservan por separado y en orden; algunas plantillas de modelos podrían rechazarlos. La compactación se detiene ante una secuencia de roles irregular en vez de saltar mensajes, por lo que el historial pendiente podría crecer.
+
+La GUI usa un coordinador serial: después de persistir la respuesta principal restaura escritura y navegación, mientras memoria y resumen se ejecutan en trabajos independientes. Una solicitud principal pendiente tiene prioridad sobre secundarias no iniciadas; el contexto se construye al empezar. Solo hay una inferencia local gestionada a la vez. La disponibilidad de escritura no implica que otra inferencia ya haya comenzado.
+
+El cierre es diferido: descarta y comunica los trabajos pendientes, solicita cancelación cooperativa y conserva los workers y el bloqueo SQLite hasta su finalización efectiva. No hay terminación forzada ni plazo máximo; cancelar la recepción local tampoco confirma que LM Studio haya detenido la inferencia remota.
+
+### Validación de UI.6
+
+La suite anterior a UI.6.3 tenía 289 pruebas correctas; la suite final de UI.6.3.C.1 pasó 292 pruebas. La validación funcional UI.6.3.B fue aprobada por el usuario con 19/19 comprobaciones en el entorno temporal y LM Studio real con `nvidia-nemotron-3.5-bolt-e4b`. Las tres muestras de persistencia a escritura fueron 38.142, 30.489 y 37.162 ms, promedio 35.264 ms; en las tres se cumplió el objetivo orientativo de 200 ms. Son muestras de un entorno concreto, no un límite garantizado ni una medición del inicio de la siguiente inferencia. Los intervalos breves de un trabajo de resumen no prueban por sí mismos que haya ocurrido una inferencia de resumen.
+
+Durante la validación se observaron advertencias de Wayland y QPixmap. Quedan pendientes de investigación en UI.7; no se atribuye aquí una causa ni se presupone que afecten a la integridad.
+
+### Auditoría funcional temporal
+
+Con la CLI cerrada se adquirió el bloqueo exclusivo y se inspeccionó la base funcional temporal en modo de solo lectura, sin construir `Database`. La integridad y claves foráneas fueron correctas; se validaron las columnas y referencias de las tablas principales, el esquema de generaciones y la columna de frontera. Se encontraron 4 conversaciones, 8 mensajes, 3 memorias y 3 generaciones completas; no había generaciones pendientes, respuestas parciales, adjuntos ni inconsistencias de asociación. No había resúmenes no vacíos ni fronteras no nulas, por lo que esta auditoría no demuestra la coherencia de una frontera poblada en ese entorno. Las pruebas sintéticas separadas cubren la migración, la recuperación de pendientes y las verificaciones de integridad.
+
+### Migración definitiva de UI.6
+
+La migración autorizada se aplicó a la base habitual el 9 de diciembre de 2026 después de un respaldo SQLite, copia de adjuntos y ensayo idempotente. El respaldo privado es `/home/oscar/local-ai-backups/migracion-ui6-3f444d1a2981/`. La verificación posterior confirmó 3 conversaciones, 57 mensajes, 110 memorias, una generación histórica en estado `error` conservada sin cambios y ninguna generación pendiente. La columna `summary_last_message_id` y el esquema de generaciones están disponibles; `integrity_check` y `foreign_key_check` fueron correctos. Se conservaron 19 archivos físicos con hashes verificados y no se reconstruyeron registros de adjuntos. La reapertura de una copia migrada pasó sin cambios y el bloqueo se liberó.
+
+Los identificadores de las tres mediciones funcionales aparecen como generaciones completas en la base temporal auditada. Sigue existiendo una diferencia entre sus recuentos auditados —sin respuestas parciales, resúmenes no vacíos ni fronteras pobladas— y algunas comprobaciones manuales reportadas; no se ha establecido su causa y no se atribuye una explicación. La validación manual reportada y la auditoría de datos miden evidencias distintas.
+
+### Migración y recuperación
+
+La apertura con `Database` puede crear tablas, añadir columnas históricas y recuperar generaciones abandonadas. Antes de abrir una base real, detener GUI y CLI y verificar que no existan otros escritores. El bloqueo es cooperativo: no protege frente a programas que no lo respeten.
+
+`tools/migrar_base_segura.py` exige rutas explícitas de una base existente, el directorio que contiene todos sus adjuntos y un directorio de respaldo nuevo. Sin `--aplicar` adquiere el bloqueo, inventaría sin `Database`, crea un respaldo mediante SQLite Backup, copia y verifica los adjuntos con SHA256, y ensaya la migración dos veces sobre una copia. El manifiesto conserva la identidad del inode, las rutas, recuentos y hashes. El ejecutor rechaza adjuntos referenciados ausentes o fuera del directorio de respaldo, enlaces simbólicos en los adjuntos, referencias foráneas inválidas y asociaciones de generaciones inválidas.
+
+Con autorización expresa posterior, añadir `--aplicar` hace el mismo respaldo y ensayo antes de modificar la base. Se añade explícitamente `summary_last_message_id`; si ya existe el esquema validado de generaciones, se conserva y se recuperan explícitamente las pendientes porque `Database` reutiliza el bloqueo adquirido por el ejecutor. Se comparan los registros y las columnas originales, permitiendo únicamente el cambio de las generaciones abandonadas a `interrumpida`. El esquema de generaciones ausente no se instala automáticamente. Las copias y el manifiesto pueden contener datos privados y deben protegerse.
+
+Si la aplicación falla durante la migración, se restaura mediante SQLite Backup sobre el mismo inode bloqueado y se compara el inventario. Para una interrupción del proceso que impida esa recuperación, con todos los escritores cerrados puede ejecutarse el mismo programa con `--restaurar` y las mismas rutas; verifica hashes, adjuntos e identidad antes de restaurar. Si los adjuntos originales cambiaron o el inode ya no coincide, se detiene y requiere recuperación manual. El respaldo de adjuntos no se restaura automáticamente. La comparación cubre las tablas de la aplicación y no sustituye una revisión de tablas de terceros o de archivos externos. Cualquier migración posterior de una base real requiere autorización expresa.
+
+### Comprobación pendiente de compatibilidad de roles
+
+La validación ordinaria no prueba secuencias históricas irregulares. En una sesión futura autorizada, enviar al mismo modelo dos solicitudes sintéticas independientes con los siguientes arreglos `messages`, sin normalizar ni fusionar roles:
+
+1. `system: Responde solo OK`, `user: dato A`, `user: dato B`, `assistant: OK`, `user: Responde solo OK`.
+2. `system: Responde solo OK`, `assistant: respuesta histórica anterior`, `user: Responde solo OK`.
+
+Comprobar que cada solicitud es aceptada y responde sin error de plantilla; registrar también cualquier rechazo. Esto verifica la aceptación de la forma de los mensajes, no garantiza la comprensión de historiales largos. No se ha hecho una inferencia para esta comprobación.
+
 - Mejora de usabilidad pendiente: la CLI trata comandos desconocidos como texto para el modelo; por ejemplo, `/abiri 11` no se reconoce como `/abrir 11`.
-- UI.6 es prioritaria para evaluar el desacoplamiento del procesamiento posterior: el usuario confirmó que los tres puntos permanecen demasiado tiempo y no puede volver a escribir durante ese procesamiento. Se observaron recepción de 788.718 ms frente a memoria de 10809.512 ms; recepción de 276.438 ms frente a memoria de 6000.743 ms; y recepción de 5560.988 ms con memoria de 9851.667 ms y resumen de 9439.360 ms. Son observaciones concretas, no garantías de rendimiento.
+- Las mediciones históricas de memoria y resumen anteriores al desacoplamiento son observaciones puntuales y no garantizan rendimiento.
 - La interfaz actual es síncrona para entrada de consola, aunque las llamadas al modelo son asíncronas.
 - El extractor hace una segunda llamada al modelo tras cada respuesta correcta, lo que añade latencia.
 - `client.last_usage` se actualiza en cada llamada, incluida la extracción; las estadísticas impresas después de extraer memoria pueden corresponder a esa última llamada y no solo a la respuesta visible.

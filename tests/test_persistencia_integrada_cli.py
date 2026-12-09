@@ -88,6 +88,34 @@ class PruebasPersistenciaIntegrada(unittest.TestCase):
         self.assertEqual(self.db.get_messages(cid), [('user', 'primero'), ('assistant', 'uno\ndos'), ('user', 'segundo'), ('assistant', 'listo')])
         self.assertEqual(self.guardados_memoria, ['segundo'])
 
+    def test_cli_envia_roles_consecutivos_sin_perder_fragmentos(self):
+        cid = self.db.create_conversation('roles sintéticos')
+        historial = [('user', 'u1'), ('user', 'u2'), ('assistant', 'a1'), ('assistant', 'a2')]
+        for rol, texto in historial:
+            self.db.save_message(cid, rol, texto)
+        app, modelo = self.construir([(['ok'], None)])
+        self.ejecutar_cli(app, [f'/abrir {cid}', 'nueva', '/salir'])
+        self.assertEqual(modelo.contextos[0][1:], [{'role': r, 'content': t} for r, t in historial] +
+                         [{'role': 'user', 'content': 'nueva'}])
+
+    def test_gui_envia_roles_consecutivos_sin_perder_fragmentos(self):
+        cid = self.db.create_conversation('roles sintéticos')
+        historial = [('user', 'u1'), ('user', 'u2'), ('assistant', 'a1'), ('assistant', 'a2')]
+        for rol, texto in historial:
+            self.db.save_message(cid, rol, texto)
+        app, modelo = self.construir([(['ok'], None)])
+        c, _ = controlador_simulado('ignorado')
+        c.conversation_id, c.conversation = cid, app.conversation
+        c.memory_service, c.summary_service = app.memory_service, app.summary_service
+        c.memory_extractor, c.llm_service = app.memory_extractor, modelo
+        c.messages = app.memory_service.cargar_memoria(cid)
+        c.iniciar_generacion('gui-roles', cid)
+        async def recibir():
+            return [parte async for parte in c.enviar_mensaje('nueva', 'gui-roles', cid)]
+        self.assertEqual(asyncio.run(recibir()), ['ok'])
+        self.assertEqual(modelo.contextos[0][1:], [{'role': r, 'content': t} for r, t in historial] +
+                         [{'role': 'user', 'content': 'nueva'}])
+
     def test_error_sin_texto_excluye_prompt_y_no_inserta_respuesta(self):
         app, modelo = self.construir([([], RuntimeError('error')), (['ok'], None)])
         self.ejecutar_cli(app, ['fallida', 'nueva', '/salir'])
@@ -325,12 +353,17 @@ class PruebasPersistenciaIntegrada(unittest.TestCase):
             original = self.db
             self.db = Database(trabajo)
             try:
+                self.db.migrar_frontera_resumen()
                 store = GenerationStore(self.db)
                 store.migrar()
                 self.assertTrue(store.disponible())
                 with sqlite3.connect(respaldo) as antes, self.db.connect() as despues:
                     for tabla in ('conversations', 'messages', 'memory', 'conversation_files'):
-                        self.assertEqual(antes.execute('SELECT * FROM ' + tabla).fetchall(), despues.execute('SELECT * FROM ' + tabla).fetchall())
+                        columnas = [fila[1] for fila in antes.execute('PRAGMA table_info(' + tabla + ')')]
+                        seleccion = ','.join('"' + nombre.replace('"', '""') + '"' for nombre in columnas)
+                        self.assertEqual(antes.execute('SELECT ' + seleccion + ' FROM ' + tabla).fetchall(),
+                                         despues.execute('SELECT ' + seleccion + ' FROM ' + tabla).fetchall())
+                    self.assertEqual(despues.execute('SELECT summary_last_message_id FROM conversations').fetchall(), [(None,)])
                 app, _ = self.construir([(['respuesta cli'], None)])
                 self.ejecutar_cli(app, ['/abrir 1', 'cli', '/salir'])
                 c, _ = controlador_simulado('respuesta gui')

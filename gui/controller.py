@@ -11,6 +11,8 @@ from backend.generation_control import CONTROL_ACTUAL
 from backend.generation_store import GenerationStore
 from backend.database import Database
 from backend.database_lock import registrar_instancia
+from backend.summary_work import capturar_trabajo_memoria, aplicar_memoria
+from backend.secondary_coordinator import Trabajo
 
 
 class GUIController:
@@ -200,7 +202,23 @@ class GUIController:
         return estado == resultado.estado
 
     async def enviar_mensaje(self, prompt, generacion_id, conversation_id):
+        resultado = {}
+        async with aclosing(self._generar_principal(
+            prompt, generacion_id, conversation_id, resultado
+        )) as flujo:
+            async for fragmento in flujo:
+                yield fragmento
+        if not resultado.get('completa'):
+            return
+        trabajo_memoria = Trabajo('memoria', generacion_id, conversation_id, resultado['prompt'])
+        trabajo_resumen = Trabajo('resumen', generacion_id, conversation_id,
+                                 [mensaje.copy() for mensaje in self.messages])
+        await self._extraer_memoria(trabajo_memoria, resultado['migrada'])
+        mensajes_actualizados = await self._actualizar_resumen(trabajo_resumen)
+        if mensajes_actualizados is not None:
+            self.messages = mensajes_actualizados
 
+    async def _generar_principal(self, prompt, generacion_id, conversation_id, resultado):
         with self._bloqueo_generacion:
             if self._generacion_activa != (generacion_id, conversation_id):
                 raise RuntimeError("La generación no está activa.")
@@ -245,7 +263,7 @@ class GUIController:
         self.messages = (
             self.memory_service.limitar_memoria(
                 self.messages,
-                max_messages=20
+                max_messages=max(20, len(self.messages))
             )
         )
 
@@ -282,7 +300,7 @@ class GUIController:
         )
 
         mensajes_para_modelo.extend(
-            self.messages[1:]
+            mensaje.copy() for mensaje in self.messages[1:]
         )
 
         # ==========================================
@@ -368,15 +386,23 @@ class GUIController:
             "role": "assistant",
             "content": respuesta_completa
         })
+        resultado["completa"] = True
+        resultado["migrada"] = migrada
+        resultado["prompt"] = prompt
 
-        # ==========================================
-        # MEMORIA AUTOMÁTICA
-        # ==========================================
-
-        with performance.medir(generacion_id, "memoria_ms"):
+    async def _extraer_memoria(self, trabajo, migrada, captura=None, capturada=False):
+        with performance.medir(trabajo.generacion_id, "memoria_ms"):
             try:
-                resultado_memoria = await self.memory_extractor.analizar(prompt)
-                self.memory_service.guardar_memoria_automatica(resultado_memoria)
+                db = getattr(self.conversation, 'db', None)
+                if not capturada:
+                    captura = (capturar_trabajo_memoria(db, trabajo.generacion_id,
+                                                       trabajo.conversation_id, trabajo.datos, migrada)
+                               if db is not None and callable(getattr(db, 'connect', None)) else None)
+                resultado = await self.memory_extractor.analizar(trabajo.datos)
+                if captura is not None:
+                    aplicar_memoria(db, captura, resultado)
+                elif db is None or not callable(getattr(db, 'connect', None)):
+                    self.memory_service.guardar_memoria_automatica(resultado)
             except Exception as exc:
                 try:
                     exc.operacion_secundaria = 'memoria'
@@ -384,36 +410,20 @@ class GUIController:
                     pass
                 raise
 
-        # ==========================================
-        # RESUMEN
-        # ==========================================
-
-        mensajes_totales = (
-            self.memory_service.contar_mensajes_conversacion(
-                conversation_id
-            )
-        )
-
-        ultimo_resumen = (
-            self.summary_service.obtener_ultimo_resumen(
-                conversation_id
-            )
-        )
-
-        if (
-            mensajes_totales >= 20
-            and mensajes_totales - ultimo_resumen >= 20
-        ):
-
-            with performance.medir(generacion_id, "resumen_ms"):
+    async def _actualizar_resumen(self, trabajo):
+        mensajes_totales = self.memory_service.contar_mensajes_conversacion(trabajo.conversation_id)
+        ultimo_resumen = self.summary_service.obtener_ultimo_resumen(trabajo.conversation_id)
+        if mensajes_totales >= 20 and mensajes_totales - ultimo_resumen >= 20:
+            with performance.medir(trabajo.generacion_id, "resumen_ms"):
                 try:
-                    self.messages = await self.summary_service.generar_resumen(conversation_id, self.messages)
+                    return await self.summary_service.generar_resumen(trabajo.conversation_id, trabajo.datos)
                 except Exception as exc:
                     try:
                         exc.operacion_secundaria = 'resumen'
                     except Exception:
                         pass
                     raise
+        return None
     # ==========================================
     # LISTAR CONVERSACIONES
     # ==========================================

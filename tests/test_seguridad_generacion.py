@@ -170,13 +170,13 @@ class PruebasVentana(unittest.TestCase):
                 self.assertFalse(self.ventana.boton_archivo.isEnabled())
                 self.assertFalse(self.ventana._timer_streaming.isActive())
 
-    def test_cierre_bloqueado_mientras_hay_generacion(self):
+    def test_cierre_diferido_mientras_hay_generacion(self):
         worker = self.iniciar()
         evento = QCloseEvent()
-        with patch("gui.main_window.QMessageBox.information") as aviso:
-            self.ventana.closeEvent(evento)
+        self.ventana.closeEvent(evento)
         self.assertFalse(evento.isAccepted())
-        aviso.assert_called_once()
+        self.assertTrue(self.ventana._cerrando)
+        self.assertFalse(self.ventana.entrada.isEnabled())
         worker.terminar()
         evento = QCloseEvent()
         self.ventana.closeEvent(evento)

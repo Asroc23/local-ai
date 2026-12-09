@@ -841,7 +841,7 @@ async def main():
 
         messages = memory_service.limitar_memoria(
             messages,
-            max_messages=20
+            max_messages=max(20, len(messages))
         )
 
         print(

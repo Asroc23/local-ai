@@ -1,3 +1,5 @@
+from backend.summary_work import aplicar_resumen, capturar_resumen, contexto_confirmado, mensajes_posteriores
+
 # ==========================================
 # MEMORIA
 # ==========================================
@@ -41,17 +43,10 @@ class Memory:
     def cargar_memoria(
         self,
         conversation_id,
-        max_messages=20
+        max_messages=None
     ):
 
-        obtener_contexto = getattr(self.db, 'get_context_messages', self.db.get_messages)
-        mensajes_db = obtener_contexto(
-            conversation_id
-        )
-
-        resumen = self.db.get_summary(
-            conversation_id
-        )
+        resumen, mensajes_db, frontera_conocida = contexto_confirmado(self.db, conversation_id)
 
         # ==========================================
         # CREAR SYSTEM
@@ -100,63 +95,16 @@ class Memory:
         # ASEGURAR PARES VÁLIDOS
         # ==========================================
 
-        if (
-            historial
-            and historial[0]["role"] == "assistant"
-        ):
-
-            historial = historial[1:]
-
         # ==========================================
         # LIMITAR HISTORIAL
         # ==========================================
 
-        if len(historial) > max_messages:
+        if max_messages is not None and len(historial) > max_messages:
 
             historial = historial[-max_messages:]
 
-            if (
-                historial
-                and historial[0]["role"] == "assistant"
-            ):
-
-                historial = historial[1:]
-
-        # ==========================================
-        # VALIDAR ALTERNANCIA
-        # ==========================================
-
-        historial_valido = []
-
-        ultimo_role = None
-
-        for message in historial:
-
-            role = message["role"]
-
-            # El primer mensaje debe ser user.
-
-            if not historial_valido:
-
-                if role != "user":
-
-                    continue
-
-            # Evitar dos roles iguales consecutivos.
-
-            if ultimo_role == role:
-                if role == 'user':
-                    historial_valido[-1] = message
-                continue
-
-            historial_valido.append(
-                message
-            )
-
-            ultimo_role = role
-
         messages.extend(
-            historial_valido
+            historial
         )
 
         return messages
@@ -168,7 +116,7 @@ class Memory:
     def limitar_memoria(
         self,
         messages,
-        max_messages=20
+        max_messages=None
     ):
 
         # ==========================================
@@ -198,57 +146,13 @@ class Memory:
         # LIMITAR HISTORIAL
         # ==========================================
 
-        if len(historial) > max_messages:
+        if max_messages is not None and len(historial) > max_messages:
 
             historial = historial[-max_messages:]
 
-        # ==========================================
-        # ASEGURAR QUE COMIENCE EN USER
-        # ==========================================
-
-        if (
-            historial
-            and historial[0]["role"] == "assistant"
-        ):
-
-            historial = historial[1:]
-
-        # ==========================================
-        # VALIDAR ALTERNANCIA
-        # ==========================================
-
-        historial_valido = []
-
-        ultimo_role = None
-
-        for message in historial:
-
-            role = message["role"]
-
-            # El historial debe comenzar con user.
-
-            if not historial_valido:
-
-                if role != "user":
-
-                    continue
-
-            # No permitir dos roles iguales.
-
-            if ultimo_role == role:
-                if role == 'user':
-                    historial_valido[-1] = message
-                continue
-
-            historial_valido.append(
-                message
-            )
-
-            ultimo_role = role
-
         return [
             system_message
-        ] + historial_valido
+        ] + historial
 
     # ==========================================
     # CONTAR MENSAJES DE LA CONVERSACIÓN
@@ -282,81 +186,11 @@ class Memory:
         messages
     ):
 
-        resumen_actual = self.db.get_summary(
-            conversation_id
-        )
-
-        ultimo_resumen = self.db.get_summary_message_count(
-            conversation_id
-        )
-
-        # ==========================================
-        # OBTENER HISTORIAL COMPLETO DESDE SQLITE
-        # ==========================================
-
-        mensajes_persistidos = self.db.get_messages(conversation_id)
-        obtener_contexto = getattr(self.db, 'get_context_messages', self.db.get_messages)
-        mensajes_db = obtener_contexto(
-            conversation_id
-        )
-
-        historial = []
-
-        for role, content in mensajes_db:
-
-            if role in (
-                "user",
-                "assistant"
-            ):
-
-                historial.append({
-                    "role": role,
-                    "content": content
-                })
-
-        # ==========================================
-        # COMPROBAR SI TOCA ACTUALIZAR EL RESUMEN
-        # ==========================================
-
-        mensajes_totales = sum(1 for role, _ in mensajes_persistidos if role in ('user', 'assistant'))
-
-        mensajes_nuevos = (
-            mensajes_totales - ultimo_resumen
-        )
-
-        if (
-            mensajes_totales < 20
-            or mensajes_nuevos < 20
-        ):
-
+        captura = capturar_resumen(self.db, conversation_id)
+        if captura is None:
             return messages
-
-        # ==========================================
-        # SEPARAR MENSAJES ANTIGUOS
-        # DE LOS ÚLTIMOS 20
-        # ==========================================
-
-        mensajes_antiguos = historial[:-20]
-
-        # Los prompts excluidos siguen contando como registros persistidos;
-        # no pedir un resumen vacío cuando aún no hay contexto antiguo válido.
-        if not mensajes_antiguos:
-            return messages
-
-        texto = ""
-
-        for mensaje in mensajes_antiguos:
-
-            role = mensaje["role"]
-            content = mensaje["content"]
-
-            texto += (
-                f"{role}: {content}\n"
-            )
-
-        # ==========================================
-        # GENERAR NUEVO RESUMEN
-        # ==========================================
+        resumen_actual = captura.resumen_anterior
+        texto = ''.join(f'{role}: {content}\n' for role, content in captura.nuevos)
 
         prompt_resumen = f"""
             Actualiza el resumen de esta conversación.
@@ -443,15 +277,8 @@ class Memory:
         # GUARDAR RESUMEN EN SQLITE
         # ==========================================
 
-        self.db.save_summary(
-            conversation_id,
-            nuevo_resumen
-        )
-
-        self.db.save_summary_message_count(
-            conversation_id,
-            mensajes_totales
-        )
+        if not aplicar_resumen(self.db, captura, nuevo_resumen):
+            return messages
 
         print(
             "\n🧠 Resumen de conversación actualizado."
@@ -485,9 +312,8 @@ class Memory:
         # CONSERVAR SOLO LOS ÚLTIMOS 20
         # ==========================================
 
-        nuevos_messages.extend(
-            historial[-20:]
-        )
+        nuevos_messages.extend({'role': role, 'content': content}
+                               for role, content in mensajes_posteriores(self.db, captura))
 
         return nuevos_messages
 
