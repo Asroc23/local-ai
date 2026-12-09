@@ -761,13 +761,21 @@ class MensajeMarkdown(QWidget):
         self.temporizador_ajuste.start(0)
 
 
+from backend.lmstudio_errors import MENSAJES_TIMEOUT
+
+
 class ChatBubble(QWidget):
 
-    def establecer_estado_generacion(self, estado):
+    def establecer_estado_generacion(self, estado, categoria=None):
         textos = {'cancelada': 'Generación detenida', 'interrumpida': 'Generación interrumpida',
                   'error': 'Error de recepción', 'error_guardado': 'No se pudo guardar la respuesta'}
-        self.indicador_estado.setText(textos.get(estado, ''))
+        mensajes_error = {**MENSAJES_TIMEOUT, 'protocolo_sse': 'Error en el protocolo de transmisión.'}
+        self.indicador_estado.setText(mensajes_error.get(categoria, textos.get(estado, '')) if estado == 'error' else textos.get(estado, ''))
         self.indicador_estado.setVisible(estado in textos)
+
+    def establecer_aviso_generacion(self, texto):
+        self.aviso_generacion.setText(texto)
+        self.aviso_generacion.setVisible(bool(texto))
 
     def __init__(self, content, role):
         super().__init__()
@@ -812,6 +820,10 @@ class ChatBubble(QWidget):
         self.indicador_estado = QLabel()
         self.indicador_estado.setStyleSheet('color: #777; font-size: 12px;')
         self.indicador_estado.hide()
+        self.aviso_generacion = QLabel()
+        self.aviso_generacion.setWordWrap(True)
+        self.aviso_generacion.setStyleSheet('color: #777; font-size: 12px;')
+        self.aviso_generacion.hide()
 
         # ==========================================
         # NOMBRE E ICONO
@@ -925,6 +937,7 @@ class ChatBubble(QWidget):
             contenedor.addWidget(nombre)
             contenedor.addWidget(self.mensaje)
             contenedor.addWidget(self.indicador_estado)
+            contenedor.addWidget(self.aviso_generacion)
 
             layout_principal.addStretch()
             layout_principal.addLayout(contenedor)
@@ -999,6 +1012,7 @@ class ChatBubble(QWidget):
             contenedor.addWidget(encabezado)
             contenedor.addWidget(self.mensaje)
             contenedor.addWidget(self.indicador_estado)
+            contenedor.addWidget(self.aviso_generacion)
 
             layout_principal.addLayout(contenedor, 1)
 

@@ -224,7 +224,7 @@ class PruebasWorker(unittest.TestCase):
         self.assertTrue(flujo.loop.is_closed())
         self.assertEqual(asyncio.all_tasks(flujo.loop), set())
 
-    def test_error_limpieza_no_se_disfraza_de_cancelacion(self):
+    def test_cancelacion_aplicada_conserva_decision_y_notifica_error_limpieza(self):
         listo = threading.Event()
         class Controlador:
             async def enviar_mensaje(self, *args):
@@ -237,9 +237,14 @@ class PruebasWorker(unittest.TestCase):
         w = self.worker(Controlador()); w.start(); esperar(listo.is_set)
         self.assertTrue(w.solicitar_cancelacion("g1", 7))
         esperar(lambda: not w.isRunning())
-        self.assertEqual(w.resultado.estado, "error")
+        self.assertTrue(w._control_recepcion.cancelada)
+        self.assertEqual(w.resultado.estado, "cancelada")
         self.assertEqual(w.resultado.texto, "parcial")
-        self.assertIn("error de cierre", w.resultado.error)
+        self.assertEqual((w.resultado.generacion_id, w.resultado.conversation_id), ('g1', 7))
+        self.assertIsNone(w.resultado.error)
+        self.assertEqual(w.resultado.incidencia_limpieza, 'RuntimeError')
+        self.assertIn('RuntimeError', w.error_mensaje)
+        self.assertFalse(w.isRunning())
 
     def test_error_al_cerrar_http_se_reporta_y_cierra_cliente(self):
         flujo = FlujoSimulado([b'data: {"choices":[{"delta":{"content":"parcial"}}]}\n\n'],
@@ -248,16 +253,32 @@ class PruebasWorker(unittest.TestCase):
         controlador, _ = controlador_simulado("no usado")
         controlador.llm_service = LLMService(lm)
         controlador.iniciar_generacion("g1", 123)
+        memoria = threading.Event(); resumen = threading.Event()
+        async def extraer(_):
+            memoria.set()
+            return {'guardar': False}
+        async def resumir(*_):
+            resumen.set()
+            return []
+        controlador.memory_extractor.analizar = extraer
+        controlador.summary_service.generar_resumen = resumir
+        controlador.memory_service.contar_mensajes_conversacion = lambda _: 20
         w = self.worker(controlador, conversacion=123)
         with patch("backend.lmstudio.httpx.AsyncClient", return_value=cliente):
             w.start(); esperar(flujo.esperando.is_set)
             self.assertTrue(w.solicitar_cancelacion("g1", 123))
             esperar(lambda: not w.isRunning())
-        self.assertEqual(w.resultado.estado, "error")
+        self.assertTrue(w._control_recepcion.cancelada)
+        self.assertEqual(w.resultado.estado, "cancelada")
         self.assertEqual(w.resultado.texto, "parcial")
-        self.assertIn("cierre simulado", w.resultado.error)
+        self.assertEqual((w.resultado.generacion_id, w.resultado.conversation_id), ('g1', 123))
+        self.assertIsNone(w.resultado.error)
+        self.assertEqual(w.resultado.incidencia_limpieza, 'RuntimeError')
+        self.assertIn('RuntimeError', w.error_mensaje)
+        self.assertFalse(memoria.is_set() or resumen.is_set())
         self.assertTrue(flujo.cerrado)
         self.assertTrue(cliente.is_closed)
+        self.assertFalse(w.isRunning())
 
     def test_fragmentos_aun_en_cola_qt_son_parte_del_resultado(self):
         class Controlador:

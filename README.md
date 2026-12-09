@@ -31,3 +31,5 @@ pip install -r requirements.txt
 cp .env.example .env
 python -m gui.main_window
 ```
+
+La cancelación, los plazos configurables, la persistencia de generaciones y las limitaciones de validación se describen en [Arquitectura del proyecto](ARQUITECTURA.md). La CLI se inicia con `python main.py`.

@@ -4,6 +4,12 @@
 
 
 import json
+import asyncio
+from contextlib import aclosing
+
+from backend.generation_control import CONTROL_ACTUAL
+from backend.lmstudio_errors import LMStudioTimeout
+from backend.timeout_config import TimeoutConfig
 
 
 class MemoryExtractor:
@@ -82,16 +88,41 @@ class MemoryExtractor:
 
         respuesta = ""
 
-        async for fragmento in self.client.chat_stream(
-            [
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ]
-        ):
-
-            respuesta += fragmento
+        cfg = getattr(self.client, 'timeouts', TimeoutConfig())
+        inicio = asyncio.get_running_loop().time()
+        alcance = asyncio.timeout(cfg.memory_total)
+        token = CONTROL_ACTUAL.set(None)
+        try:
+            try:
+                async with alcance:
+                    async with aclosing(self.client.chat_stream([{'role': 'user', 'content': prompt}])) as flujo:
+                        async for fragmento in flujo:
+                            respuesta += fragmento
+                            await asyncio.sleep(0)
+            except TimeoutError as exc:
+                if not alcance.expired() or not isinstance(exc.__cause__, asyncio.CancelledError):
+                    raise
+                raise LMStudioTimeout('timeout_total', 'memoria', cfg.memory_total,
+                                      asyncio.get_running_loop().time() - inicio) from exc
+            except Exception as exc:
+                # Un fallo al cerrar el flujo puede sustituir la cancelación
+                # interna del plazo; conservar ambos diagnósticos.
+                anterior = exc.__context__
+                cancelacion_interna = getattr(exc, '_local_ai_cancelacion_durante_cierre', False)
+                while anterior is not None:
+                    if isinstance(anterior, asyncio.CancelledError):
+                        cancelacion_interna = True
+                        break
+                    anterior = anterior.__context__
+                if alcance.expired() and cancelacion_interna:
+                    error = LMStudioTimeout('timeout_total', 'memoria', cfg.memory_total,
+                                            asyncio.get_running_loop().time() - inicio)
+                    error.fallo_limpieza = type(exc).__name__
+                    error.add_note('También falló el cierre de recursos: ' + type(exc).__name__)
+                    raise error from exc
+                raise
+        finally:
+            CONTROL_ACTUAL.reset(token)
 
         return self._procesar_respuesta(
             respuesta

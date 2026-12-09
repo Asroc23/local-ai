@@ -156,13 +156,18 @@ class GenerationStore:
 
     def estados_por_mensaje(self, conversation_id):
         """Estados visibles ligados a la respuesta o, si no existe, al prompt."""
+        return {identificador: detalle[0] for identificador, detalle in
+                self.detalles_por_mensaje(conversation_id).items()}
+
+    def detalles_por_mensaje(self, conversation_id):
+        """Carga una vez estado y categoría, también para registros históricos."""
         if not self.disponible():
             return {}
         with closing(self.db.connect()) as con:
-            rows = con.execute("""SELECT COALESCE(response_message_id,prompt_message_id),status
+            rows = con.execute("""SELECT COALESCE(response_message_id,prompt_message_id),status,error_type
                 FROM generations WHERE conversation_id=?
                 AND status IN ('cancelada','interrumpida','error')""", (conversation_id,)).fetchall()
-        return dict(rows)
+        return {identificador: (estado, categoria) for identificador, estado, categoria in rows}
 
     def _recuperar_abandonadas(self):
         """Solo al adquirir por primera vez el bloqueo exclusivo de la base."""

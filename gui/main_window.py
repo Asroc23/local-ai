@@ -3,6 +3,7 @@
 # ==========================================
 
 import asyncio
+from dataclasses import replace
 from contextlib import aclosing
 from uuid import uuid4
 
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
 from gui.controller import GUIController
 from gui import performance
 from backend.generation_control import CONTROL_ACTUAL, ControlRecepcion, ResultadoGeneracion
+from backend.lmstudio_errors import LMStudioProtocolError, LMStudioTimeout
 from gui.memory_window import MemoryWindow
 from gui.chat_bubble import ChatBubble
 from gui.empty_state import EmptyState
@@ -114,6 +116,11 @@ class ChatWorker(QThread):
         async def ejecutar():
             token = CONTROL_ACTUAL.set(self._control_recepcion)
             estado = "error"
+            error_principal = None
+            error_persistencia = None
+            error_procesamiento = None
+            categoria_error = None
+            etapa_procesamiento = None
             try:
                 preparar = getattr(self.controller, 'preparar_persistencia_generacion', None)
                 if preparar is not None:
@@ -126,24 +133,67 @@ class ChatWorker(QThread):
                 except asyncio.CancelledError:
                     estado = "cancelada"
                 except Exception as e:
-                    self.error_mensaje = str(e)
-                    estado = "completa" if self._control_recepcion.persistida else "error"
+                    causa = e.__context__
+                    while causa is not None and not isinstance(causa, asyncio.CancelledError):
+                        causa = causa.__context__
+                    if self._control_recepcion.cancelada and causa is not None:
+                        self._control_recepcion.registrar_incidencia_limpieza(type(e).__name__)
+                        estado = 'cancelada'
+                    elif self._control_recepcion.confirmada and not self._control_recepcion.persistida:
+                        estado = 'completa'
+                        error_persistencia = f'No se pudo guardar el resultado: {e}'
+                        self.error_mensaje = error_persistencia
+                    else:
+                        self.error_mensaje = str(e)
+                        estado = "completa" if self._control_recepcion.persistida else "error"
+                        error_principal = str(e)  # Compatibilidad del campo histórico de diagnóstico.
+                        if estado == 'completa':
+                            error_procesamiento = str(e)
+                            etapa_procesamiento = getattr(e, 'operacion_secundaria', None)
+                        else:
+                            categoria_error = e.categoria if isinstance(e, (LMStudioTimeout, LMStudioProtocolError)) else None
+                            if isinstance(e, LMStudioProtocolError):
+                                performance.valor(self.generacion_id, 'error_categoria', e.categoria)
+                        if isinstance(e, LMStudioTimeout):
+                            if e.fallo_limpieza:
+                                self._control_recepcion.registrar_incidencia_limpieza(e.fallo_limpieza)
+                            categorias = {'timeout_connect','timeout_write','timeout_pool','timeout_read',
+                                          'timeout_first_content','timeout_idle','timeout_finish','timeout_total'}
+                            etapas = {'apertura_cliente','encabezados','primer_contenido','contenido',
+                                      'finalizacion','memoria','resumen','modelos'}
+                            performance.valor(self.generacion_id, 'timeout_categoria', e.categoria if e.categoria in categorias else 'otra')
+                            performance.valor(self.generacion_id, 'timeout_etapa', e.etapa if e.etapa in etapas else 'otra')
+                            performance.valor(self.generacion_id, 'timeout_limite_s', e.limite)
+                            performance.valor(self.generacion_id, 'timeout_transcurrido_s', e.transcurrido)
             finally:
+                incidencia = self._control_recepcion.incidencia_limpieza
                 self._control_recepcion.cerrar()
                 CONTROL_ACTUAL.reset(token)
                 self.resultado = ResultadoGeneracion(
                     self.generacion_id, self.conversation_id, estado,
-                    "".join(self._fragmentos_recibidos), self.error_mensaje
+                    "".join(self._fragmentos_recibidos), error_principal, incidencia,
+                    error_persistencia, error_procesamiento, categoria_error,
+                    etapa_procesamiento, self._control_recepcion.persistida
                 )
                 persistir = getattr(self.controller, 'persistir_resultado_generacion', None)
-                if persistir is not None:
+                if persistir is not None and error_persistencia is None:
                     try:
-                        persistir(self.resultado)
+                        guardado = persistir(self.resultado)
+                        if guardado is True:
+                            self.resultado = replace(self.resultado, persistida=True)
+                        elif guardado is False:
+                            self.error_mensaje = 'No se pudo guardar el resultado: estado terminal incompatible.'
+                            self.resultado = replace(self.resultado, error_persistencia=self.error_mensaje, persistida=False)
                     except Exception as e:
                         self.error_mensaje = f'No se pudo guardar el resultado: {e}'
-                        self.resultado = ResultadoGeneracion(
-                            self.generacion_id, self.conversation_id, 'error',
-                            self.resultado.texto, self.error_mensaje)
+                        self.resultado = replace(self.resultado, error_persistencia=self.error_mensaje, persistida=False)
+                if incidencia:
+                    aviso = f'Incidencia de limpieza ({incidencia}).'
+                    self.error_mensaje = f'{self.error_mensaje} {aviso}' if self.error_mensaje else aviso
+                performance.valor(self.generacion_id, 'tiene_parcial', int(bool(self.resultado.texto)))
+                performance.valor(self.generacion_id, 'incidencia_limpieza', int(bool(incidencia)))
+                performance.valor(self.generacion_id, 'persistencia_confirmada', int(bool(self.resultado.persistida)))
+                performance.valor(self.generacion_id, 'incidencia_secundaria', int(bool(error_procesamiento)))
 
         try:
 
@@ -1191,23 +1241,47 @@ class MainWindow(QMainWindow):
             # El worker conserva incluso fragmentos aún pendientes en la cola Qt.
             self._texto_respuesta = resultado.texto
             self._fragmentos_pendientes.clear()
+        elif resultado is not None:
+            resultado = None
         try:
             if resultado is not None and resultado.estado in ('cancelada', 'error'):
                 self._timer_streaming.stop()
                 self._capturar_ancla()
-                estado_indicador = ('error_guardado' if worker.error_mensaje and
+                estado_indicador = ('error_guardado' if not resultado.categoria_error and worker.error_mensaje and
                                     worker.error_mensaje.startswith('No se pudo guardar el resultado:')
                                     else resultado.estado)
                 if resultado.texto:
                     self.burbuja_ia.actualizar_contenido(resultado.texto)
-                    self.burbuja_ia.establecer_estado_generacion(estado_indicador)
+                    destino = self.burbuja_ia
                 else:
                     self.layout_mensajes.removeWidget(self.burbuja_ia)
                     self.burbuja_ia.deleteLater()
-                    self.burbuja_usuario_actual.establecer_estado_generacion(estado_indicador)
-                if worker.error_mensaje:
-                    self.mostrar_error(worker.error_mensaje)
+                    destino = self.burbuja_usuario_actual
+                destino.establecer_estado_generacion(estado_indicador, resultado.categoria_error)
+                avisos = []
+                if resultado.error_persistencia:
+                    avisos.append('No se pudo guardar la respuesta.')
+                elif resultado.texto and resultado.persistida and resultado.estado == 'error':
+                    avisos.append('La respuesta parcial se conservó.')
+                if resultado.incidencia_limpieza:
+                    avisos.append('Incidencia durante el cierre de la conexión. No se pudo confirmar el cierre correcto de todos los recursos HTTP.')
+                destino.establecer_aviso_generacion('\n'.join(avisos))
                 self._programar_ajuste_navegacion()
+            elif resultado is not None and resultado.estado == 'completa':
+                self.generacion_terminada()
+                avisos = []
+                if resultado.error_persistencia:
+                    avisos.append('No se pudo guardar la respuesta.')
+                elif resultado.error_procesamiento:
+                    fase = resultado.etapa_procesamiento
+                    avisos.append('No se completó el procesamiento de memoria.' if fase == 'memoria' else
+                                  'No se completó la generación del resumen.' if fase == 'resumen' else
+                                  'No se completó el procesamiento posterior.')
+                    if resultado.persistida:
+                        avisos.append('La respuesta se guardó correctamente.')
+                if resultado.incidencia_limpieza:
+                    avisos.append('Incidencia durante el cierre de la conexión. No se pudo confirmar el cierre correcto de todos los recursos HTTP.')
+                self.burbuja_ia.establecer_aviso_generacion('\n'.join(avisos))
             elif worker.error_mensaje is None:
                 self.generacion_terminada()
             else:
@@ -1228,6 +1302,8 @@ class MainWindow(QMainWindow):
             self._establecer_estado_generacion('disponible')
             estado = ("cancelada" if resultado is not None and resultado.estado == "cancelada"
                       else "ok" if worker.error_mensaje is None else "error")
+            if resultado is not None:
+                performance.valor(identidad[0], 'estado_principal', resultado.estado)
             QTimer.singleShot(100, lambda: performance.emitir(identidad[0], estado))
             worker.deleteLater()
 
@@ -1519,7 +1595,11 @@ class MainWindow(QMainWindow):
                         role
                     )
                     if mensaje_id in estados:
-                        burbuja.establecer_estado_generacion(estados[mensaje_id])
+                        detalle = estados[mensaje_id]
+                        if isinstance(detalle, tuple):
+                            burbuja.establecer_estado_generacion(*detalle)
+                        else:
+                            burbuja.establecer_estado_generacion(detalle)
 
                     self.layout_mensajes.insertWidget(
                         self.layout_mensajes.count() - 1,

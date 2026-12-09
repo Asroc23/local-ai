@@ -1,21 +1,23 @@
 import asyncio
 import time
-from contextlib import aclosing
+from contextlib import aclosing, closing
 from uuid import uuid4
 
 from backend.app import LocalAI
 from backend.lmstudio import LMStudioError
+from backend.lmstudio_errors import LMStudioProtocolError, LMStudioTimeout, MENSAJES_TIMEOUT
 from backend.database import DatabaseError
 from backend.generation_store import GenerationStore
+from backend.generation_control import CONTROL_ACTUAL, ControlRecepcion
 
 
-def _finalizar_recepcion_cli(store, generacion_id, conversation_id, estado, texto):
+def _finalizar_recepcion_cli(store, generacion_id, conversation_id, estado, texto, categoria=None):
     """Devuelve un error de persistencia sin perder el texto del llamador."""
     if store is None:
         return None
     try:
         store.finalizar(generacion_id, conversation_id, estado, texto,
-                        'recepcion' if estado == 'error' else None)
+                        (categoria or 'recepcion') if estado == 'error' else None)
     except Exception as exc:
         return exc
     return None
@@ -26,6 +28,58 @@ def _ajustar_contexto_tras_error(messages, texto):
         messages.append({'role': 'assistant', 'content': texto})
     elif len(messages) > 1 and messages[-1]['role'] == 'user':
         messages.pop()
+
+
+def _informar_cancelacion_cli(store, generacion_id, conversation_id, texto):
+    """Comunica la cancelación y solo confirma un parcial efectivamente guardado."""
+    print('\nGeneración detenida.')
+    error_guardado = _finalizar_recepcion_cli(store, generacion_id, conversation_id,
+                                               'cancelada', texto)
+    if error_guardado:
+        print(f'⚠️ No se pudo guardar la respuesta parcial: {error_guardado}')
+        return
+    if store is None:
+        if texto:
+            print('⚠️ No se pudo guardar la respuesta parcial en esta base.')
+        return
+    try:
+        registro = store.obtener(generacion_id, conversation_id)
+        if registro is None or registro[4] != 'cancelada':
+            print('⚠️ No se pudo confirmar el estado de cancelación.')
+            return
+        if texto:
+            with closing(store.db.connect()) as con:
+                fila = con.execute('SELECT content FROM messages WHERE id=? AND conversation_id=?',
+                                   (registro[3], conversation_id)).fetchone()
+            if fila == (texto,):
+                print('La respuesta parcial se guardó.')
+            else:
+                print('⚠️ No se pudo confirmar el guardado de la respuesta parcial.')
+    except Exception as exc:
+        print(f'⚠️ No se pudo confirmar el guardado de la respuesta: {exc}')
+
+
+def _mostrar_historial_cli(conversation, conversation_id):
+    """Muestra indicadores de estado sin incorporarlos a los mensajes."""
+    estados = GenerationStore(conversation.db).detalles_por_mensaje(conversation_id)
+    with closing(conversation.db.connect()) as con:
+        mensajes = con.execute('SELECT id,role,content FROM messages WHERE conversation_id=? ORDER BY id',
+                               (conversation_id,)).fetchall()
+    for identificador, role, contenido in mensajes:
+        etiqueta = 'Tú' if role == 'user' else 'IA' if role == 'assistant' else role
+        print(f'{etiqueta} > {contenido}')
+        detalle = estados.get(identificador)
+        if detalle is None:
+            continue
+        estado, categoria = detalle
+        if estado == 'error':
+            indicador = ('Error en el protocolo de transmisión.' if categoria == 'protocolo_sse' else
+                         MENSAJES_TIMEOUT.get(categoria, 'Error de recepción'))
+        else:
+            indicador = {'cancelada': 'Generación detenida',
+                         'interrumpida': 'Generación interrumpida'}.get(estado)
+        if indicador:
+            print(f'[{indicador}]')
 
 
 # ==========================================
@@ -307,6 +361,8 @@ async def main():
                     f"🧠 Mensajes cargados:"
                     f" {mensajes_reales}\n"
                 )
+
+                _mostrar_historial_cli(conversation, conversation_id)
 
             except DatabaseError as e:
 
@@ -797,6 +853,7 @@ async def main():
         respuesta_completa = ""
         recepcion_confirmada = False
         respuesta_persistida = False
+        fase_secundaria = None
 
         inicio = time.perf_counter()
 
@@ -838,11 +895,19 @@ async def main():
             # ENVIAR A LM STUDIO
             # ==========================================
 
-            async with aclosing(llm_service.chat_stream(mensajes_para_modelo)) as flujo:
-                async for fragmento in flujo:
-                    # Acumular antes de imprimir para conservar incluso una salida fallida.
-                    respuesta_completa += fragmento
-                    print(fragmento, end="", flush=True)
+            control = ControlRecepcion(generacion_id, conversation_id)
+            token_control = CONTROL_ACTUAL.set(control)
+            try:
+                async with aclosing(llm_service.chat_stream(mensajes_para_modelo)) as flujo:
+                    async for fragmento in flujo:
+                        # Acumular antes de imprimir para conservar incluso una salida fallida.
+                        respuesta_completa += fragmento
+                        print(fragmento, end="", flush=True)
+            finally:
+                CONTROL_ACTUAL.reset(token_control)
+                control.cerrar()
+            if control.incidencia_limpieza:
+                print('\n⚠️ Incidencia durante el cierre de la conexión; no se pudo confirmar el cierre de todos los recursos HTTP.')
 
             recepcion_confirmada = True
 
@@ -892,6 +957,7 @@ async def main():
             # MEMORIA AUTOMÁTICA
             # ==========================================
 
+            fase_secundaria = 'memoria'
             resultado_memoria = await memory_extractor.analizar(
                 prompt
             )
@@ -921,6 +987,7 @@ async def main():
                 and mensajes_totales - ultimo_resumen >= 20
             ):
 
+                fase_secundaria = 'resumen'
                 messages = await summary_service.generar_resumen(
                     conversation_id,
                     messages
@@ -1008,23 +1075,41 @@ async def main():
 
             print()
 
-        except (asyncio.CancelledError, KeyboardInterrupt):
+        except (asyncio.CancelledError, KeyboardInterrupt) as e:
             if not recepcion_confirmada:
-                error_guardado = _finalizar_recepcion_cli(store, generacion_id, conversation_id,
-                                                           'cancelada', respuesta_completa)
-                if error_guardado:
-                    print(f'\n⚠️ No se pudo guardar la respuesta parcial: {error_guardado}')
+                _informar_cancelacion_cli(store, generacion_id, conversation_id, respuesta_completa)
+            else:
+                print('\nOperación interrumpida.')
+            if getattr(e, '_local_ai_incidencia_limpieza', None):
+                print('\n⚠️ Incidencia durante el cierre de la conexión.')
             raise
 
         except Exception as e:
 
+            if getattr(e, '_local_ai_cancelacion_durante_cierre', False) and not recepcion_confirmada:
+                _informar_cancelacion_cli(store, generacion_id, conversation_id, respuesta_completa)
+                print('\n⚠️ Incidencia durante el cierre de la conexión.')
+                raise asyncio.CancelledError() from e
+
             print("\n")
-            if isinstance(e, (DatabaseError, LMStudioError)):
+            if respuesta_persistida and fase_secundaria:
+                print('⚠️ No se completó el procesamiento de memoria.' if fase_secundaria == 'memoria'
+                      else '⚠️ No se completó la generación del resumen.')
+                print('La respuesta se guardó correctamente.')
+            elif isinstance(e, LMStudioTimeout):
+                print(f"⚠️ {MENSAJES_TIMEOUT.get(e.categoria, 'Se agotó el tiempo de espera.')}")
+            elif isinstance(e, LMStudioProtocolError):
+                print('⚠️ Error en el protocolo de transmisión. LM Studio envió una respuesta que no pudo procesarse correctamente.')
+            elif isinstance(e, (DatabaseError, LMStudioError)):
                 print(f"⚠️ {e}")
             else:
                 print("❌ Error:")
                 print(e)
             print()
+
+            if (isinstance(e, LMStudioTimeout) and e.fallo_limpieza or
+                    getattr(e, '_local_ai_incidencia_limpieza', None)):
+                print('⚠️ Incidencia durante el cierre de la conexión; no se pudo confirmar el cierre de todos los recursos HTTP.')
 
             # ==========================================
             # ELIMINAR MENSAJE DE RAM
@@ -1032,9 +1117,12 @@ async def main():
 
             if not respuesta_persistida:
                 error_guardado = (None if recepcion_confirmada else
-                    _finalizar_recepcion_cli(store, generacion_id, conversation_id, 'error', respuesta_completa))
+                    _finalizar_recepcion_cli(store, generacion_id, conversation_id, 'error', respuesta_completa,
+                                             e.categoria if isinstance(e, (LMStudioTimeout, LMStudioProtocolError)) else None))
                 if error_guardado or recepcion_confirmada:
                     print(f'⚠️ No se pudo guardar la respuesta: {error_guardado or e}')
+                elif store is not None and respuesta_completa:
+                    print('La respuesta parcial se conservó.')
                 _ajustar_contexto_tras_error(messages, respuesta_completa if store is not None else '')
 
 
@@ -1048,6 +1136,9 @@ if __name__ == "__main__":
     from backend.generation_store import GenerationSchemaError
     try:
         asyncio.run(main())
+    except KeyboardInterrupt:
+        print('\n👋 Cerrando Local AI por interrupción.')
+        sys.exit(130)
     except (DatabaseLockedError, GenerationSchemaError) as exc:
         print(f"Local AI: {exc}", file=sys.stderr)
         sys.exit(1)

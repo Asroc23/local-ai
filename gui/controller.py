@@ -159,7 +159,7 @@ class GUIController:
 
     def estados_generaciones(self, conversation_id):
         db = getattr(self.conversation, 'db', None)
-        return GenerationStore(db).estados_por_mensaje(conversation_id) if db is not None else {}
+        return GenerationStore(db).detalles_por_mensaje(conversation_id) if db is not None else {}
 
     def preparar_persistencia_generacion(self, prompt, generacion_id, conversation_id):
         """Registra el prompt antes de publicar la tarea cancelable, si está migrado."""
@@ -187,7 +187,7 @@ class GUIController:
             return
         estado, _ = store.finalizar(resultado.generacion_id, resultado.conversation_id,
                                     resultado.estado, resultado.texto,
-                                    'recepcion' if resultado.estado == 'error' else None)
+                                    (resultado.categoria_error or 'recepcion') if resultado.estado == 'error' else None)
         prompts = getattr(self, '_prompts_en_memoria', set())
         agregado = resultado.generacion_id in prompts
         prompts.discard(resultado.generacion_id)
@@ -197,6 +197,7 @@ class GUIController:
                 self.messages.append({'role': 'assistant', 'content': resultado.texto})
             elif len(self.messages) > 1 and self.messages[-1]['role'] == 'user':
                 self.messages.pop()
+        return estado == resultado.estado
 
     async def enviar_mensaje(self, prompt, generacion_id, conversation_id):
 
@@ -373,14 +374,15 @@ class GUIController:
         # ==========================================
 
         with performance.medir(generacion_id, "memoria_ms"):
-            resultado_memoria = (
-                await self.memory_extractor.analizar(
-                    prompt
-                )
-            )
-            self.memory_service.guardar_memoria_automatica(
-                resultado_memoria
-            )
+            try:
+                resultado_memoria = await self.memory_extractor.analizar(prompt)
+                self.memory_service.guardar_memoria_automatica(resultado_memoria)
+            except Exception as exc:
+                try:
+                    exc.operacion_secundaria = 'memoria'
+                except Exception:
+                    pass
+                raise
 
         # ==========================================
         # RESUMEN
@@ -404,12 +406,14 @@ class GUIController:
         ):
 
             with performance.medir(generacion_id, "resumen_ms"):
-                self.messages = (
-                    await self.summary_service.generar_resumen(
-                        conversation_id,
-                        self.messages
-                    )
-                )
+                try:
+                    self.messages = await self.summary_service.generar_resumen(conversation_id, self.messages)
+                except Exception as exc:
+                    try:
+                        exc.operacion_secundaria = 'resumen'
+                    except Exception:
+                        pass
+                    raise
     # ==========================================
     # LISTAR CONVERSACIONES
     # ==========================================

@@ -2,9 +2,9 @@
 
 ## Resumen
 
-Local AI es un asistente de consola en Python que conversa con un servidor local de LM Studio mediante su API compatible con OpenAI. Guarda conversaciones, mensajes, resúmenes y recuerdos permanentes en SQLite. La aplicación actual se inicia desde `main.py` y no presenta una interfaz gráfica ni endpoints web en el código revisado.
+Local AI ofrece una interfaz gráfica con PySide6 y una CLI en Python para conversar con LM Studio mediante su API compatible con OpenAI. Guarda conversaciones, mensajes, resúmenes y recuerdos permanentes en SQLite. La GUI se inicia con `python -m gui.main_window` y la CLI con `python main.py`.
 
-## Diagrama de componentes
+## Diagrama de componentes de la CLI
 
 ```mermaid
 flowchart LR
@@ -73,6 +73,7 @@ La base predeterminada es `data/conversations.db` (se crea al iniciar `Database`
 | `conversations` | `id`, `title`, `summary`, `summary_message_count`, `created_at`. |
 | `messages` | `id`, `conversation_id`, `role`, `content`, `created_at`. Roles usados por la app: `user` y `assistant`. |
 | `memory` | `id`, `category`, `key`, `value`, `importance`, `created_at`, `updated_at`. |
+| `generations` | Identificadores de generación, conversación y mensajes; estado, fechas y `error_type`. El esquema de generaciones es versión 1. |
 
 El archivo `.env` y `data/` están excluidos por `.gitignore`; no incluir secretos ni una base de datos real al compartir el proyecto. Hay archivos `.backup` y `*-backup` en el workspace, pero no participan en la ejecución normal descrita aquí.
 
@@ -112,18 +113,40 @@ Variables leídas por `backend/lmstudio.py`:
 
 LM Studio debe estar ejecutándose y tener un modelo disponible. Para iniciar la app, con el entorno virtual y dependencias instaladas, ejecutar `python3 main.py` desde la raíz del proyecto. Para la prueba manual del resumen: `python3 test_resumen.py` (crea una conversación de prueba en la base predeterminada).
 
+## Recepción, cancelación y estados
+
+La GUI permite detener cooperativamente la recepción cuando la base dispone del esquema de generaciones. La CLI acepta `Ctrl+C`, informa de la interrupción y termina con código 130. Si existe un parcial, solo confirma que se guardó después de comprobarlo. El cierre de la conexión local no confirma que LM Studio haya detenido la inferencia remota.
+
+El prompt y el estado de generación se registran al iniciar. La finalización guarda atómicamente el parcial o la respuesta y el estado terminal; no crea una respuesta vacía y es idempotente. Las generaciones pendientes se marcan como interrumpidas al recuperar una base compatible. Los prompts sin respuesta se excluyen del contexto activo, mientras que los parciales guardados se incluyen. Las bases históricas sin el esquema conservan su ruta de compatibilidad; en CLI un parcial interrumpido se muestra, pero no se persiste para el contexto posterior.
+
+Los estados de cancelación, interrupción y error se reconstruyen desde los metadatos al reabrir una conversación en GUI o CLI. Los indicadores se muestran separados del contenido y no se envían al modelo. Los errores secundarios de memoria o resumen se comunican por separado y no sustituyen una respuesta principal completa.
+
+## Plazos e instrumentación
+
+Los valores configurables y sus valores predeterminados se documentan en `.env.example`. El cliente clasifica `timeout_connect`, `timeout_write`, `timeout_pool`, `timeout_read`, `timeout_first_content`, `timeout_idle`, `timeout_finish` y `timeout_total`; este último también se utiliza para los límites de memoria, resumen y consulta de modelos. Los eventos SSE inválidos o un EOF prematuro se clasifican estructuralmente como `protocolo_sse`; los errores HTTP, de conexión y los eventos válidos de error del servidor conservan la categoría de recepción cuando corresponde.
+
+`LOCAL_AI_PERF=1` activa la instrumentación opcional de GUI: registra contadores, etapas, categorías y tiempos, sin registrar prompts ni respuestas. No dispone de una medición independiente fiable del cierre. La limpieza es cooperativa y no tiene un plazo independiente garantizado; un cierre que falla no puede considerarse exitoso.
+
+## Validación de UI.5.5
+
+La suite final pasó 252 pruebas automatizadas. La validación TCP controlada registró 44 de 45 escenarios aprobados; el intento de `WriteTimeout` no se reprodujo. `ConnectTimeout` tampoco se reprodujo por TCP real y `PoolTimeout` se observó con un cliente HTTPX independiente, no integrado en Local AI. La validación funcional real fue aceptada en 62 de 62 comprobaciones, incluidas las correcciones de CLI; la GUI offscreen no sustituye una evaluación visual de escritorio.
+
+El timeout de resumen tiene cobertura controlada, pero no se probó con LM Studio real. No hay confirmación de que la inferencia remota termine tras cancelar la recepción. Las pruebas controladas y su procedimiento están en `tests/validation/`.
+
 ## Límites y puntos útiles para mejoras
 
+- Mejora de usabilidad pendiente: la CLI trata comandos desconocidos como texto para el modelo; por ejemplo, `/abiri 11` no se reconoce como `/abrir 11`.
+- UI.6 es prioritaria para evaluar el desacoplamiento del procesamiento posterior: el usuario confirmó que los tres puntos permanecen demasiado tiempo y no puede volver a escribir durante ese procesamiento. Se observaron recepción de 788.718 ms frente a memoria de 10809.512 ms; recepción de 276.438 ms frente a memoria de 6000.743 ms; y recepción de 5560.988 ms con memoria de 9851.667 ms y resumen de 9439.360 ms. Son observaciones concretas, no garantías de rendimiento.
 - La interfaz actual es síncrona para entrada de consola, aunque las llamadas al modelo son asíncronas.
 - El extractor hace una segunda llamada al modelo tras cada respuesta correcta, lo que añade latencia.
 - `client.last_usage` se actualiza en cada llamada, incluida la extracción; las estadísticas impresas después de extraer memoria pueden corresponder a esa última llamada y no solo a la respuesta visible.
-- El mensaje del usuario se guarda en SQLite antes de llamar al modelo. Si falla la llamada, se retira de RAM, pero el guardado de SQLite no se revierte.
+- El prompt se conserva en SQLite si falla la recepción; sin respuesta asociada se excluye del contexto activo.
 - La búsqueda de recuerdos es léxica y la deduplicación depende de coincidencia exacta de clave/categoría.
-- La prueba existente cubre un escenario manual de resumen, no automatiza pruebas del cliente HTTP, comandos, persistencia ni extracción de recuerdos.
+- La validación automatizada y TCP controlada no sustituye las comprobaciones con el modelo y el escritorio reales.
 - Aunque `requirements.txt` declara FastAPI y Uvicorn, no se encontraron rutas o una aplicación web en los archivos Python revisados.
 
 ## Contexto para pedir ayuda a otra IA
 
 Puedes pegar este bloque junto con el diagrama y los archivos relevantes:
 
-> Estoy trabajando en Local AI, un asistente local de consola en Python. `main.py` coordina la aplicación; `backend/lmstudio.py` se comunica por HTTP asíncrono y streaming con LM Studio; `backend/database.py` persiste conversaciones, mensajes, resúmenes y recuerdos en SQLite (`data/conversations.db`); `backend/memory.py` reconstruye contexto, limita el historial a 20 mensajes, genera resúmenes al acumular 20 mensajes nuevos y busca hasta cinco recuerdos por coincidencias de palabras; `backend/memory_extractor.py` extrae recuerdos estructurados del mensaje del usuario mediante el modelo. La configuración de LM Studio usa `LM_STUDIO_HOST`, `LM_STUDIO_PORT` y `LM_STUDIO_MODEL`. La interfaz actual es CLI, no web. Antes de proponer cambios, identifica el archivo/flujo responsable, preserva los datos de SQLite y propone una validación enfocada. Mi mejora concreta es: [describir aquí].
+> Estoy trabajando en Local AI, un asistente local de consola en Python. `main.py` coordina la aplicación; `backend/lmstudio.py` se comunica por HTTP asíncrono y streaming con LM Studio; `backend/database.py` persiste conversaciones, mensajes, resúmenes y recuerdos en SQLite (`data/conversations.db`); `backend/memory.py` reconstruye contexto, limita el historial a 20 mensajes, genera resúmenes al acumular 20 mensajes nuevos y busca hasta cinco recuerdos por coincidencias de palabras; `backend/memory_extractor.py` extrae recuerdos estructurados del mensaje del usuario mediante el modelo. La configuración de LM Studio usa `LM_STUDIO_HOST`, `LM_STUDIO_PORT` y `LM_STUDIO_MODEL`. La aplicación ofrece GUI y CLI. Antes de proponer cambios, identifica el archivo/flujo responsable, preserva los datos de SQLite y propone una validación enfocada. Mi mejora concreta es: [describir aquí].
