@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 
 from gui.composer import Composer
 from gui.theme import stylesheet, apply_theme, ASSETS, icon_for
+from gui.config_service import ConfigService
 from gui.controller import GUIController
 from gui import performance
 from backend.generation_control import CONTROL_ACTUAL, ControlRecepcion, ResultadoGeneracion
@@ -338,6 +339,8 @@ class MainWindow(QMainWindow):
         self.coordinador = Coordinador()
         self._trabajo_actual = None
         self._worker_secundario = None
+        self._consultas_modelos = set()
+        self.ventana_configuracion = None
         self._cerrando = False
         self._metricas_secundarias = {}
         self._generacion_activa = None
@@ -657,9 +660,9 @@ class MainWindow(QMainWindow):
         encabezado.addStretch()
         configuracion = QPushButton()
         configuracion.setObjectName('configuracion')
-        configuracion.setToolTip("Configuración avanzada disponible en UI.8")
-        configuracion.setAccessibleName("Configuración avanzada disponible en UI.8")
-        configuracion.clicked.connect(lambda: self.statusBar().showMessage("Configuración avanzada disponible en UI.8", 5000))
+        configuracion.setToolTip("Configuración")
+        configuracion.setAccessibleName("Configuración")
+        configuracion.clicked.connect(self.abrir_configuracion)
         encabezado.addWidget(configuracion)
         panel_chat.addWidget(encabezado_widget)
 
@@ -740,10 +743,17 @@ class MainWindow(QMainWindow):
                               (boton_enviar, 'send')):
             boton.setProperty('local_ai_icon', nombre)
             boton.setIcon(icon_for(nombre, 'claro'))
+        self.modelo_chat = modelo
         self.panel_lateral = panel_lateral_widget
         self.titulo_chat = titulo_chat
         self.buscador = buscador
         self.settings = QSettings('Local AI', 'Local AI')
+        cliente = getattr(getattr(self.controller, 'llm_service', None), 'client', None)
+        self.config_service = ConfigService(self.settings, cliente) if cliente is not None else None
+        if self.config_service is not None:
+            config = self.config_service.cargar()
+            self.config_service.aplicar(config)
+            self.modelo_chat.setText(config.modelo)
         self.tema = self.settings.value('tema', 'claro')
         if self.tema not in ('claro', 'oscuro'):
             self.tema = 'claro'
@@ -784,6 +794,21 @@ class MainWindow(QMainWindow):
 
         self.boton_archivo = boton_archivo
 
+    def operaciones_pendientes(self):
+        return bool(self._cerrando or self._generacion_activa is not None or self.worker is not None
+                    or self._worker_secundario is not None or self._trabajo_actual is not None
+                    or self._consultas_modelos or self.coordinador.ocupado())
+
+    def abrir_configuracion(self):
+        if self.config_service is None or self._cerrando:
+            return
+        from gui.settings_window import SettingsWindow
+        if self.ventana_configuracion is None or not self.ventana_configuracion.isVisible():
+            self.ventana_configuracion = SettingsWindow(self)
+        self.ventana_configuracion.show()
+        self.ventana_configuracion.raise_()
+        self.ventana_configuracion.activateWindow()
+
     def alternar_panel(self):
         self._panel_abierto = not self._panel_abierto
         self.panel_lateral.setMinimumWidth(0)
@@ -806,6 +831,8 @@ class MainWindow(QMainWindow):
     def cambiar_tema(self):
         self.tema = 'oscuro' if self.tema == 'claro' else 'claro'
         self.aplicar_tema()
+        if self.ventana_configuracion is not None and self.ventana_configuracion.isVisible():
+            self.ventana_configuracion.tema.setCurrentIndex(1 if self.tema == 'oscuro' else 0)
 
     def filtrar_conversaciones(self, texto):
         for i in range(self.historial.count()):
@@ -1064,6 +1091,8 @@ class MainWindow(QMainWindow):
             "",
             "assistant"
         )
+        self.burbuja_ia.indicador_generacion.establecer(
+            'pendiente' if self._trabajo_actual is not None else 'generando')
 
         self._texto_respuesta = ""
         self._fragmentos_pendientes.clear()
@@ -1095,6 +1124,8 @@ class MainWindow(QMainWindow):
             worker.start()
             return
         generacion_id, conversation_id = trabajo.generacion_id, trabajo.conversation_id
+        if self._generacion_activa == (generacion_id, conversation_id):
+            self.burbuja_ia.indicador_generacion.establecer('generando')
         try:
             disponibilidad = getattr(self.controller, 'stop_disponible', None)
             self._stop_habilitado = bool(disponibilidad()) if disponibilidad else False
@@ -1117,6 +1148,7 @@ class MainWindow(QMainWindow):
             self.worker.start()
         except Exception as e:
             self._timer_streaming.stop()
+            self.burbuja_ia.indicador_generacion.establecer(None)
             self.controller.finalizar_generacion(generacion_id, conversation_id)
             self._generacion_activa = None
             self.worker = None
@@ -1214,7 +1246,8 @@ class MainWindow(QMainWindow):
         if self._generacion_activa != (generacion_id, conversation_id):
             return
 
-        if self._estado_generacion == 'esperando':
+        if self._estado_generacion == 'esperando' and texto.strip():
+            self.burbuja_ia.indicador_generacion.establecer(None)
             self._establecer_estado_generacion('recibiendo')
 
         self._fragmentos_pendientes.append(texto)
@@ -1249,6 +1282,7 @@ class MainWindow(QMainWindow):
     def generacion_terminada(self):
 
         self._timer_streaming.stop()
+        self.burbuja_ia.indicador_generacion.establecer(None)
 
         # Mostrar cualquier fragmento pendiente.
         self.actualizar_streaming()
@@ -1333,6 +1367,7 @@ class MainWindow(QMainWindow):
             return
         pendiente = self.coordinador.cancelar_pendiente(*self._generacion_activa)
         if pendiente is not None:
+            self.burbuja_ia.indicador_generacion.establecer(None)
             self._timer_streaming.stop()
             self.layout_mensajes.removeWidget(self.burbuja_ia)
             self.burbuja_ia.deleteLater()
@@ -1352,11 +1387,13 @@ class MainWindow(QMainWindow):
             self._establecer_estado_generacion('finalizando')
             self.mostrar_error(str(exc))
             return
+        self.burbuja_ia.indicador_generacion.establecer('deteniendo' if aceptada else None)
         self._establecer_estado_generacion('deteniendo' if aceptada else 'finalizando')
 
     def _recepcion_completada(self, generacion_id, conversation_id):
         if self._generacion_activa != (generacion_id, conversation_id):
             return
+        self.burbuja_ia.indicador_generacion.establecer(None)
         self._establecer_estado_generacion('finalizando')
 
     def _worker_finalizado(self):
@@ -1389,6 +1426,7 @@ class MainWindow(QMainWindow):
         elif resultado is not None:
             resultado = None
         try:
+            self.burbuja_ia.indicador_generacion.establecer(None)
             if resultado is not None and resultado.estado in ('cancelada', 'error'):
                 self._timer_streaming.stop()
                 self._capturar_ancla()
@@ -1461,14 +1499,18 @@ class MainWindow(QMainWindow):
 
     def _completar_cierre_si_seguro(self):
         if (self._cerrando and self._trabajo_actual is None
-                and self.worker is None and self._worker_secundario is None):
+                and self.worker is None and self._worker_secundario is None
+                and not self._consultas_modelos):
             QTimer.singleShot(0, self.close)
 
     def closeEvent(self, event):
-        if self._trabajo_actual is not None or self.worker is not None or self._worker_secundario is not None:
+        if (self._trabajo_actual is not None or self.worker is not None or self._worker_secundario is not None
+                or self._consultas_modelos):
             event.ignore()
             if not self._cerrando:
                 self._cerrando = True
+                if self._generacion_activa is not None and hasattr(self, 'burbuja_ia'):
+                    self.burbuja_ia.indicador_generacion.establecer(None)
                 descartados, activa = self.coordinador.cerrar()
                 for trabajo in descartados:
                     if trabajo.tipo == 'principal':

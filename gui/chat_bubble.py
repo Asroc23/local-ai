@@ -1,5 +1,6 @@
 from gui.theme import ASSETS
 from gui.highlighter import CodeHighlighter
+from gui.generation_indicator import IndicadorGeneracion
 
 # ==========================================
 # BURBUJA DE CHAT
@@ -868,6 +869,8 @@ class ChatBubble(QWidget):
         self.mensaje.establecer_markdown(
             self.content
         )
+        if self.role == 'assistant':
+            self.control_copia.setVisible(bool(self.content))
 
     # ==========================================
     # CREAR INTERFAZ
@@ -992,6 +995,8 @@ class ChatBubble(QWidget):
 
 
             contenedor.addWidget(encabezado)
+            self.indicador_generacion = IndicadorGeneracion(self)
+            contenedor.addWidget(self.indicador_generacion)
             contenedor.addWidget(self.mensaje)
             contenedor.addWidget(self.indicador_estado)
             contenedor.addWidget(self.aviso_generacion)

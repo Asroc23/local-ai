@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--lm-studio', action='store_true', help='Usar LM Studio real con la base temporal')
@@ -18,7 +21,7 @@ for name in ('data', 'config', 'cache', 'tmp'):
     (root / name).mkdir()
 os.environ.update(HOME=str(root), XDG_CONFIG_HOME=str(root / 'config'),
                   XDG_CACHE_HOME=str(root / 'cache'), TMPDIR=str(root / 'tmp'),
-                  PYTHON_DOTENV_DISABLED='1',
+                  PYTHON_DOTENV_DISABLED='1', LOCAL_AI_CONFIG_OVERRIDE='1',
                   LM_STUDIO_MODEL='nvidia-nemotron-3.5-bolt-e4b' if args.lm_studio else 'Demostración local')
 if args.lm_studio:
     os.environ.update(LM_STUDIO_HOST=args.host, LM_STUDIO_PORT=args.port)
@@ -52,7 +55,28 @@ class ClienteDemostracion:
         return 'Resumen de demostración.'
 
 
+servidor_simulado = None
 if not args.lm_studio:
+    class ModelosSimulados(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != '/v1/models':
+                self.send_error(404)
+                return
+            cuerpo = json.dumps({'data': [{'id': 'Demostración local'},
+                                          {'id': 'modelo-ejemplo'},
+                                          {'id': 'vector-ejemplo', 'type': 'embedding'}]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, *args):
+            pass
+
+    servidor_simulado = ThreadingHTTPServer(('127.0.0.1', 0), ModelosSimulados)
+    threading.Thread(target=servidor_simulado.serve_forever, daemon=True).start()
+    ClienteDemostracion.base_url = f'http://127.0.0.1:{servidor_simulado.server_port}/v1'
     backend.app.LMStudioClient = ClienteDemostracion
 from PySide6.QtWidgets import QApplication
 from gui.main_window import MainWindow
@@ -67,4 +91,8 @@ app = QApplication([])
 window = MainWindow()
 window.show()
 print(f'Datos temporales: {root}; modo: {"LM Studio" if args.lm_studio else "simulado"}; servidor: {window.controller.local_ai.client.base_url if args.lm_studio else "simulado"}; modelo: {window.controller.local_ai.client.model}', flush=True)
-sys.exit(app.exec())
+codigo = app.exec()
+if servidor_simulado is not None:
+    servidor_simulado.shutdown()
+    servidor_simulado.server_close()
+sys.exit(codigo)

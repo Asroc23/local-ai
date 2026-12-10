@@ -48,6 +48,11 @@ class Coordinador:
                 self._secundarias.append(trabajo)
             return True
 
+    def ocupado(self):
+        """Indica si hay algún trabajo activo o pendiente."""
+        with self._lock:
+            return bool(self._activa or self._principales or self._secundarias)
+
     def siguiente(self):
         with self._lock:
             if self._cerrando or self._activa is not None:

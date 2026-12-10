@@ -17,6 +17,7 @@ def stylesheet(theme):
     QLabel#titulo_lateral {{ font-size: 20px; font-weight: 700; padding: 6px 4px; }}
     QLabel#titulo_chat {{ font-size: 15px; font-weight: 600; }}
     QLabel#modelo_chat {{ color: {p['muted']}; font-size: 11px; }}
+    QLabel#texto_generacion {{ color: {p['muted']}; font-size: 13px; }}
     QWidget#encabezado_chat {{ background: {p['bg']}; border-bottom: 1px solid {p['border']}; }}
     QLineEdit, QPlainTextEdit, QSpinBox, QComboBox {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 9px; padding: 8px; selection-background-color: #3b82f6; }}
     QLineEdit:focus, QPlainTextEdit:focus {{ border: 1px solid #3b82f6; }}

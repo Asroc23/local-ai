@@ -67,6 +67,80 @@ class StopTests(unittest.TestCase):
         self.assertTrue(self.w.boton_enviar.isEnabled())
         return self.w.worker
 
+    def test_espera_fragmento_y_copia_parcial(self):
+        listo = threading.Event()
+        liberar = threading.Event()
+        async def flujo(_):
+            listo.set()
+            while not liberar.is_set():
+                await asyncio.sleep(.005)
+            yield 'respuesta visible'
+            await asyncio.Event().wait()
+        worker = self.iniciar(flujo)
+        esperar(listo.is_set)
+        burbuja = self.w.burbuja_ia
+        indicador = burbuja.indicador_generacion
+        self.assertFalse(indicador.isHidden())
+        self.assertEqual(indicador.texto.text(), 'Generando respuesta...')
+        self.assertTrue(indicador.puntos.timer.isActive())
+        self.assertTrue(burbuja.control_copia.isHidden())
+        self.w.mostrar_fragmento('ajena', worker.conversation_id, 'falso')
+        self.assertFalse(indicador.isHidden())
+        self.w.mostrar_fragmento(worker.generacion_id, worker.conversation_id, '  ')
+        self.assertFalse(indicador.isHidden())
+        liberar.set()
+        esperar(lambda: indicador.isHidden())
+        self.assertFalse(indicador.puntos.timer.isActive())
+        self.assertTrue(burbuja.control_copia.isHidden())
+        self.w.boton_enviar.click()
+        self.assertEqual(indicador.texto.text(), 'Deteniendo respuesta...')
+        esperar(lambda: self.w._generacion_activa is None)
+        self.assertFalse(indicador.puntos.timer.isActive())
+        self.assertFalse(burbuja.control_copia.isHidden())
+
+    def test_respuesta_vacia_no_muestra_copia(self):
+        async def flujo(_):
+            if False:
+                yield ''
+        self.iniciar(flujo)
+        burbuja = self.w.burbuja_ia
+        esperar(lambda: self.w._generacion_activa is None)
+        self.assertTrue(burbuja.control_copia.isHidden())
+        self.assertTrue(burbuja.indicador_generacion.isHidden())
+        self.assertFalse(burbuja.indicador_generacion.puntos.timer.isActive())
+
+    def test_error_y_vacio_ocultan_indicador_y_copia(self):
+        async def flujo(_):
+            raise RuntimeError('fallo sintético')
+            yield ''
+        self.iniciar(flujo)
+        burbuja = self.w.burbuja_ia
+        esperar(lambda: self.w._generacion_activa is None)
+        import shiboken6
+        if shiboken6.isValid(burbuja):
+            self.assertFalse(burbuja.indicador_generacion.puntos.timer.isActive())
+            self.assertTrue(burbuja.control_copia.isHidden())
+        self.assertEqual(self.w.burbuja_usuario_actual.indicador_estado.text(), 'Error de recepción')
+
+    def test_espera_respeta_cambio_tema_y_cancela_temporizador(self):
+        listo = threading.Event()
+        async def flujo(_):
+            listo.set()
+            await asyncio.Event().wait()
+            yield ''
+        self.iniciar(flujo)
+        esperar(listo.is_set)
+        indicador = self.w.burbuja_ia.indicador_generacion
+        self.w.cambiar_tema()
+        self.assertFalse(indicador.isHidden())
+        self.assertTrue(indicador.puntos.timer.isActive())
+        self.w.boton_enviar.click()
+        self.assertEqual(indicador.texto.text(), 'Deteniendo respuesta...')
+        esperar(lambda: self.w._generacion_activa is None)
+        import shiboken6
+        if shiboken6.isValid(indicador):
+            self.assertFalse(indicador.puntos.timer.isActive())
+
     def test_error_de_recepcion_muestra_excepcion_y_causa(self):
         from backend.lmstudio_errors import LMStudioError
         async def flujo(_):
