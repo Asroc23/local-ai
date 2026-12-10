@@ -41,7 +41,7 @@ class BloquesTablaTests(unittest.TestCase):
             self.assertIn(f"dato {i}", mime.html())
             for otro in set(range(3)) - {i}:
                 self.assertNotIn(f"dato {otro}", mime.html())
-            self.assertEqual(bloques[i].boton_copiar.text(), "✓ Copiada")
+            self.assertEqual(bloques[i].boton_copiar.text(), "¡Copiado!")
         bloques[0].restaurar_boton()
         self.assertEqual(bloques[0].boton_copiar.text(), "Copiar tabla")
 

@@ -139,7 +139,7 @@ class VentanaUI7(unittest.TestCase):
         texto = 'Espacios  y Unicode 🌟\n```py\nx=1\n```\n'
         burbuja = ChatBubble(texto, 'assistant')
         burbuja.boton_copiar_respuesta.click()
-        self.assertEqual(QApplication.clipboard().text(), texto)
+        self.assertEqual(bytes(QApplication.clipboard().mimeData().data('text/markdown')).decode('utf-8'), texto)
         burbuja.deleteLater()
 
     def test_tema_colores_efectivos_y_cabecera(self):

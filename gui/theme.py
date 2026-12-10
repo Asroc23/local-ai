@@ -46,6 +46,13 @@ def stylesheet(theme):
     QPushButton#adjuntar:hover, QPushButton#boton_panel:hover, QPushButton#configuracion:hover {{ background: {p['hover']}; }}
     QPushButton#boton_ir_final {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 21px; font-size: 22px; padding: 0px; }}
     QPushButton#boton_ir_final:hover {{ background: {p['hover']}; }}
+    QFrame#control_copia {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 9px; }}
+    QFrame#control_copia QPushButton {{ background: transparent; border: none; border-radius: 0px; }}
+    QFrame#control_copia QPushButton#copia_principal {{ border-top-left-radius: 8px; border-bottom-left-radius: 8px; }}
+    QFrame#control_copia QPushButton#copia_opciones {{ border-left: 1px solid {p['border']}; border-top-right-radius: 8px; border-bottom-right-radius: 8px; padding: 6px; }}
+    QFrame#control_copia QPushButton:hover {{ background: {p['hover']}; }}
+    QFrame#control_copia QPushButton:pressed {{ background: {p['selected']}; }}
+    QFrame#control_copia QPushButton:focus {{ border: 1px solid #3b82f6; }}
     QMenu {{ background: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; }}
     QMenu::item:selected {{ background: #3b82f6; color: white; }}
     '''
@@ -82,13 +89,18 @@ def apply_theme(app, theme):
     app.setProperty('local_ai_theme', theme)
     app.setPalette(palette)
     app.setStyleSheet(stylesheet(theme))
-    from PySide6.QtWidgets import QPlainTextEdit
+    from PySide6.QtWidgets import QPlainTextEdit, QMenu
     from gui.highlighter import CodeHighlighter
     from gui.chat_bubble import BloqueTabla
     for widget in app.allWidgets():
         name = widget.property('local_ai_icon')
         if name and not (name == 'send' and widget.text()):
             widget.setIcon(icon_for(name, theme))
+        if isinstance(widget, QMenu):
+            for action in widget.actions():
+                action_icon = action.property('local_ai_icon')
+                if action_icon:
+                    action.setIcon(icon_for(action_icon, theme))
         if isinstance(widget, BloqueTabla):
             widget.aplicar_tema()
         if isinstance(widget, QPlainTextEdit):

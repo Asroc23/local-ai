@@ -34,7 +34,7 @@ class TipografiaUI7(unittest.TestCase):
         burbuja = ChatBubble(texto, 'assistant')
         self.assertIn('<ul>', burbuja.mensaje.html_renderizado)
         burbuja.boton_copiar_respuesta.click()
-        self.assertEqual(self.app.clipboard().text(), texto)
+        self.assertEqual(bytes(self.app.clipboard().mimeData().data('text/markdown')).decode('utf-8'), texto)
 
     def test_codigo_y_tabla(self):
         mensaje = MensajeMarkdown()

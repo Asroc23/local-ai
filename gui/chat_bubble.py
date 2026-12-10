@@ -12,7 +12,7 @@ import html as html_lib
 from html.parser import HTMLParser
 from gui import performance
 
-from PySide6.QtCore import Qt, QTimer, QMimeData
+from PySide6.QtCore import Qt, QTimer, QMimeData, QByteArray
 from PySide6.QtGui import QPixmap, QTextDocument, QTextCursor, QTextLength, QTextOption, QTextTable, QFontMetricsF
 from PySide6.QtWidgets import (
     QWidget,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QPushButton,
     QApplication,
+    QMenu,
 )
 
 
@@ -231,6 +232,74 @@ def configurar_documento(navegador):
         'th {font-size:14px; font-weight:600;} td {font-size:14px; font-weight:400;}')
 
 
+def _markdown_para_copia(texto):
+    """Separa tablas inequívocas del párrafo anterior para el conversor HTML."""
+    lineas = texto.splitlines(keepends=True)
+    resultado = []
+    for indice, linea in enumerate(lineas):
+        siguiente = _separar_celdas_tabla(lineas[indice + 1]) if indice + 1 < len(lineas) else None
+        encabezado = _separar_celdas_tabla(linea)
+        if (indice and lineas[indice - 1].strip() and encabezado and len(encabezado) >= 2
+                and siguiente and all(re.fullmatch(r':?-{3,}:?', celda) for celda in siguiente)):
+            resultado.append('\n')
+        resultado.append(linea)
+    return markdown.markdown(normalizar_listas_inequivocas(''.join(resultado)),
+                             extensions=['tables', 'fenced_code', 'nl2br', 'sane_lists'])
+
+
+def contenido_portapapeles(original):
+    """Genera una representación autónoma, independiente del tema de la GUI."""
+    contenido = normalizar_tablas_markdown(original)
+    partes = []
+    posicion = 0
+    for inicio, inicio_codigo, _, etiqueta, fin_codigo, fin in identificar_bloques_codigo(contenido):
+        if fin_codigo is None:
+            break
+        partes.append(_markdown_para_copia(contenido[posicion:inicio]))
+        clase = f' class="language-{html_lib.escape(etiqueta, quote=True)}"' if etiqueta else ''
+        partes.append(f'<pre><code{clase}>{html_lib.escape(contenido[inicio_codigo:fin_codigo])}</code></pre>')
+        posicion = fin
+    partes.append(_markdown_para_copia(contenido[posicion:]))
+    html = '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' + '\n'.join(partes) + '</body></html>'
+    documento = QTextDocument()
+    documento.setHtml(html)
+    return html, documento.toPlainText()
+
+
+class ConfirmacionCopia:
+    """Mantiene el botón estable y reinicia el plazo al copiar nuevamente."""
+    def __init__(self, boton):
+        self.boton = boton
+        self.texto = boton.text()
+        self.icono = boton.icon()
+        self.icono_nombre = boton.property('local_ai_icon')
+        boton.setMinimumWidth(max(boton.minimumWidth(), boton.sizeHint().width(), 120))
+        self.timer = QTimer(boton)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(2000)
+        self.timer.timeout.connect(self.restaurar)
+
+    def mostrar(self):
+        from gui.theme import icon_for
+        app = QApplication.instance()
+        tema = app.property('local_ai_theme') or 'claro'
+        self.boton.setText('¡Copiado!')
+        self.boton.setProperty('local_ai_icon', 'check')
+        self.boton.setIcon(icon_for('check', tema))
+        self.timer.start()
+
+    def restaurar(self):
+        self.timer.stop()
+        self.boton.setText(self.texto)
+        self.boton.setProperty('local_ai_icon', self.icono_nombre)
+        if self.icono_nombre:
+            from gui.theme import icon_for
+            tema = QApplication.instance().property('local_ai_theme') or 'claro'
+            self.boton.setIcon(icon_for(self.icono_nombre, tema))
+        else:
+            self.boton.setIcon(self.icono)
+
+
 class BloqueCodigo(QFrame):
 
     def __init__(self, codigo, lenguaje="Código", parent=None):
@@ -257,9 +326,8 @@ class BloqueCodigo(QFrame):
         self.boton_copiar.clicked.connect(
             self.copiar_codigo
         )
-        self.temporizador_copia = QTimer(self)
-        self.temporizador_copia.setSingleShot(True)
-        self.temporizador_copia.timeout.connect(self.restaurar_boton)
+        self.confirmacion_copia = ConfirmacionCopia(self.boton_copiar)
+        self.temporizador_copia = self.confirmacion_copia.timer
 
         encabezado.addWidget(etiqueta)
         encabezado.addStretch()
@@ -312,12 +380,10 @@ class BloqueCodigo(QFrame):
     def copiar_codigo(self):
         QApplication.clipboard().setText(self.codigo)
 
-        self.boton_copiar.setText("✓ Copiado")
-
-        self.temporizador_copia.start(1800)
+        self.confirmacion_copia.mostrar()
 
     def restaurar_boton(self):
-        self.boton_copiar.setText("Copiar código")
+        self.confirmacion_copia.restaurar()
 
 
 
@@ -391,9 +457,8 @@ class BloqueTabla(QFrame):
         opcion.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.navegador.document().setDefaultTextOption(opcion)
         layout.addWidget(self.navegador)
-        self.temporizador_copia = QTimer(self)
-        self.temporizador_copia.setSingleShot(True)
-        self.temporizador_copia.timeout.connect(self.restaurar_boton)
+        self.confirmacion_copia = ConfirmacionCopia(self.boton_copiar)
+        self.temporizador_copia = self.confirmacion_copia.timer
         self.temporizador_ajuste = QTimer(self)
         self.temporizador_ajuste.setSingleShot(True)
         self.temporizador_ajuste.timeout.connect(self.ajustar_altura)
@@ -417,11 +482,10 @@ class BloqueTabla(QFrame):
         datos.setHtml(self.tabla_html)
         datos.setText(self.texto_plano)
         QApplication.clipboard().setMimeData(datos)
-        self.boton_copiar.setText("✓ Copiada")
-        self.temporizador_copia.start(1800)
+        self.confirmacion_copia.mostrar()
 
     def restaurar_boton(self):
-        self.boton_copiar.setText("Copiar tabla")
+        self.confirmacion_copia.restaurar()
 
     def ajustar_altura(self):
         documento = self.navegador.document()
@@ -777,6 +841,26 @@ class ChatBubble(QWidget):
     # ==========================================
 
 
+    def copiar_respuesta(self, modo='formato'):
+        # clicked(bool) se interpreta como acción predeterminada.
+        if not isinstance(modo, str):
+            modo = 'formato'
+        html, texto = contenido_portapapeles(self.content)
+        datos = QMimeData()
+        if modo == 'formato':
+            datos.setHtml(html)
+            datos.setText(texto)
+            datos.setData('text/markdown', QByteArray(self.content.encode('utf-8')))
+        elif modo == 'plano':
+            datos.setText(texto)
+        elif modo == 'markdown':
+            datos.setText(self.content)
+            datos.setData('text/markdown', QByteArray(self.content.encode('utf-8')))
+        else:
+            raise ValueError('Modo de copia desconocido')
+        QApplication.clipboard().setMimeData(datos)
+        self.confirmacion_respuesta.mostrar()
+
     def actualizar_contenido(self, contenido):
 
         self.content = str(contenido)
@@ -911,11 +995,48 @@ class ChatBubble(QWidget):
             contenedor.addWidget(self.mensaje)
             contenedor.addWidget(self.indicador_estado)
             contenedor.addWidget(self.aviso_generacion)
+            from gui.theme import icon_for
+            tema = QApplication.instance().property('local_ai_theme') or 'claro'
+            self.control_copia = QFrame()
+            self.control_copia.setObjectName('control_copia')
+            self.control_copia.setFixedHeight(36)
+            opciones_copia = QHBoxLayout(self.control_copia)
+            opciones_copia.setContentsMargins(0, 0, 0, 0)
+            opciones_copia.setSpacing(0)
             self.boton_copiar_respuesta = QPushButton('Copiar respuesta')
-            self.boton_copiar_respuesta.setToolTip('Copiar texto original de la respuesta')
-            self.boton_copiar_respuesta.clicked.connect(
-                lambda: QApplication.clipboard().setText(self.content))
-            contenedor.addWidget(self.boton_copiar_respuesta, 0, Qt.AlignmentFlag.AlignLeft)
+            self.boton_copiar_respuesta.setObjectName('copia_principal')
+            self.boton_copiar_respuesta.setProperty('local_ai_icon', 'copy')
+            self.boton_copiar_respuesta.setIcon(icon_for('copy', tema))
+            self.boton_copiar_respuesta.setToolTip('Copiar respuesta con formato')
+            self.confirmacion_respuesta = ConfirmacionCopia(self.boton_copiar_respuesta)
+            ancho = max(self.boton_copiar_respuesta.sizeHint().width(),
+                        self.boton_copiar_respuesta.fontMetrics().horizontalAdvance('Copiar respuesta') + 50,
+                        self.boton_copiar_respuesta.minimumWidth())
+            self.boton_copiar_respuesta.setFixedSize(ancho, 34)
+            self.boton_copiar_respuesta.clicked.connect(self.copiar_respuesta)
+            self.menu_copia = QMenu(self)
+            for etiqueta, icono_menu, modo in (
+                ('Copiar con formato', 'copy', 'formato'),
+                ('Copiar texto plano', 'text', 'plano'),
+                ('Copiar Markdown original', 'markdown', 'markdown'),
+            ):
+                accion = self.menu_copia.addAction(icon_for(icono_menu, tema), etiqueta)
+                accion.setProperty('local_ai_icon', icono_menu)
+                accion.triggered.connect(lambda checked=False, m=modo: self.copiar_respuesta(m))
+            self.boton_opciones_copia = QPushButton()
+            self.boton_opciones_copia.setObjectName('copia_opciones')
+            self.boton_opciones_copia.setProperty('local_ai_icon', 'chevron-down')
+            self.boton_opciones_copia.setIcon(icon_for('chevron-down', tema))
+            self.boton_opciones_copia.setFixedSize(36, 34)
+            self.boton_opciones_copia.setToolTip('Opciones de copia')
+            self.boton_opciones_copia.setAccessibleName('Opciones de copia')
+            self.boton_opciones_copia.clicked.connect(
+                lambda: self.menu_copia.popup(self.boton_opciones_copia.mapToGlobal(
+                    self.boton_opciones_copia.rect().bottomLeft())))
+            opciones_copia.addWidget(self.boton_copiar_respuesta)
+            opciones_copia.addWidget(self.boton_opciones_copia)
+            self.control_copia.setFixedWidth(ancho + 38)
+            contenedor.addWidget(self.control_copia, 0, Qt.AlignmentFlag.AlignLeft)
 
             layout_principal.addLayout(contenedor, 1)
 

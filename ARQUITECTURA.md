@@ -161,6 +161,12 @@ La prueba aislada `venv/bin/python tools/validar_ui_aislada.py` crea datos y con
 
 Limitaciones: el Markdown enriquecido se aplica al finalizar la generación; Wayland sigue pendiente de validación específica; y el ajuste tipográfico final, pese a las comprobaciones automáticas de tamaños y pesos de Qt y a las capturas aisladas de ambos temas, queda pendiente de comprobación visual por el usuario. No se ha iniciado UI.8.
 
+### UI.7.1: copia enriquecida
+
+El control dividido de las respuestas copia por defecto HTML independiente del tema, texto legible y el Markdown original en `text/markdown`. El menú permite copiar texto plano o Markdown. Código y tablas conservan sus copias independientes; todos los controles confirman la operación durante dos segundos sin bloquear la interfaz. La conversión se ejecuta únicamente al solicitar una copia, no durante el streaming ni al completar la respuesta, y no realiza solicitudes al modelo.
+
+La validación funcional de UI.7.1 fue aprobada por el usuario en 8/8 comprobaciones. Una prueba aislada de LibreOffice Writer confirmó mediante su API que el pegado conservó un encabezado y una tabla reales; no se hizo una revisión visual manual de Writer. La suite de consolidación pasó 312 pruebas. `QT_QPA_PLATFORM=offscreen venv/bin/python tools/benchmark_ui71.py` compara el renderizado anterior y actual sin red ni base de datos: en una ejecución local, la mediana de 15 muestras para 1.963 caracteres y 50 fragmentos fue de 27,10 ms antes y 27,49 ms después. Es una muestra sintética que excluye la creación de widgets, la copia y la inferencia, y no garantiza rendimiento en otros entornos.
+
 ### Auditoría funcional temporal
 
 Con la CLI cerrada se adquirió el bloqueo exclusivo y se inspeccionó la base funcional temporal en modo de solo lectura, sin construir `Database`. La integridad y claves foráneas fueron correctas; se validaron las columnas y referencias de las tablas principales, el esquema de generaciones y la columna de frontera. Se encontraron 4 conversaciones, 8 mensajes, 3 memorias y 3 generaciones completas; no había generaciones pendientes, respuestas parciales, adjuntos ni inconsistencias de asociación. No había resúmenes no vacíos ni fronteras no nulas, por lo que esta auditoría no demuestra la coherencia de una frontera poblada en ese entorno. Las pruebas sintéticas separadas cubren la migración, la recuperación de pendientes y las verificaciones de integridad.

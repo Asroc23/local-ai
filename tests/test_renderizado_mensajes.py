@@ -92,7 +92,7 @@ class PruebasRenderizado(unittest.TestCase):
         self.assertEqual(APP.clipboard().text(), "uno\n")
         QTest.mouseClick(segundo.boton_copiar, Qt.MouseButton.LeftButton)
         self.assertEqual(APP.clipboard().text(), "dos\n")
-        self.assertEqual(primero.boton_copiar.text(), "✓ Copiado")
+        self.assertEqual(primero.boton_copiar.text(), "¡Copiado!")
 
     def test_08_conserva_espacios_y_saltos(self):
         codigo = "  def f():\n\treturn 'x'  \n\n"
