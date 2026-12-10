@@ -5,6 +5,25 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+LIMITES_DOCUMENTOS = {'max_documentos': 10, 'max_mb': 50, 'fragmento': 800,
+                      'solapamiento': 120, 'candidatos': 8, 'presupuesto': 4000,
+                      'contexto': 8192, 'reserva': 1024}
+
+
+def validar_limites(valores):
+    limites = {'max_documentos': (1, 100), 'max_mb': (1, 512), 'fragmento': (32, 4096),
+               'solapamiento': (0, 4095), 'candidatos': (1, 64), 'presupuesto': (1, 1000000),
+               'contexto': (256, 1000000), 'reserva': (1, 999999)}
+    try:
+        resultado = {k: int(valores[k]) for k in limites}
+    except (KeyError, TypeError, ValueError):
+        raise ValueError('Los límites documentales deben ser números enteros.') from None
+    if any(not minimo <= resultado[k] <= maximo for k, (minimo, maximo) in limites.items()):
+        raise ValueError('Un límite documental está fuera del rango permitido.')
+    if resultado['solapamiento'] >= resultado['fragmento'] or resultado['reserva'] >= resultado['contexto']:
+        raise ValueError('El solapamiento debe ser menor que el fragmento y la reserva menor que el contexto.')
+    return resultado
+
 
 @dataclass(frozen=True)
 class Conexion:
@@ -75,3 +94,31 @@ class ConfigService:
     def aplicar(self, config):
         self.client.base_url = config.url
         self.client.model = config.modelo
+
+    def cargar_documentos(self):
+        from backend.document_embeddings import NOMIC
+        return (self.settings.value('documentos/rag_activo', True, type=bool),
+                self.settings.value('documentos/modelo', NOMIC, type=str))
+
+    def cargar_limites_documentos(self):
+        try:
+            return validar_limites({k: self.settings.value('documentos/' + k, v) for k, v in LIMITES_DOCUMENTOS.items()})
+        except ValueError:
+            return LIMITES_DOCUMENTOS.copy()
+
+    def guardar_limites_documentos(self, valores):
+        for clave, valor in validar_limites(valores).items():
+            self.settings.setValue('documentos/' + clave, valor)
+        self.settings.sync()
+        if self.settings.status() != self.settings.Status.NoError:
+            raise RuntimeError('No se pudo guardar la configuración documental.')
+
+    def guardar_documentos(self, activo, modelo):
+        modelo = modelo.strip()
+        if not modelo or any(ord(c) < 32 for c in modelo):
+            raise ValueError('Introduce un modelo de embeddings válido.')
+        self.settings.setValue('documentos/rag_activo', bool(activo))
+        self.settings.setValue('documentos/modelo', modelo)
+        self.settings.sync()
+        if self.settings.status() != self.settings.Status.NoError:
+            raise RuntimeError('No se pudo guardar la configuración documental.')

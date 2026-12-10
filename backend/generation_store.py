@@ -129,7 +129,7 @@ class GenerationStore:
             con.execute("INSERT INTO generations(generation_id,conversation_id,prompt_message_id,status) VALUES (?,?,?,'generando')", (generation_id, conversation_id, cursor.lastrowid))
             return cursor.lastrowid
 
-    def finalizar(self, generation_id, conversation_id, estado, texto, error_type=None):
+    def finalizar(self, generation_id, conversation_id, estado, texto, error_type=None, referencias=None):
         if estado not in ('completa', 'cancelada', 'error'):
             raise ValueError('Estado terminal inválido')
         with closing(self.db.connect()) as con, con:
@@ -143,6 +143,9 @@ class GenerationStore:
             response_id = None
             if texto:
                 response_id = con.execute("INSERT INTO messages(conversation_id,role,content) VALUES (?, 'assistant', ?)", (conversation_id, texto)).lastrowid
+                if referencias:
+                    from backend.document_references import guardar_referencias_en_transaccion
+                    guardar_referencias_en_transaccion(con, conversation_id, response_id, referencias)
             con.execute("UPDATE generations SET status=?,response_message_id=?,finished_at=CURRENT_TIMESTAMP,error_type=? WHERE generation_id=? AND conversation_id=? AND status='generando'", (estado, response_id, error_type, generation_id, conversation_id))
             return estado, response_id
 

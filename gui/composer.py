@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QPlainTextEdit
 
 class Composer(QPlainTextEdit):
     returnPressed = Signal()
+    pdfDropped = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -28,3 +29,18 @@ class Composer(QPlainTextEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and all(url.isLocalFile() and url.toLocalFile().lower().endswith('.pdf') for url in urls):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and all(url.isLocalFile() and url.toLocalFile().lower().endswith('.pdf') for url in urls):
+            self.pdfDropped.emit([url.toLocalFile() for url in urls])
+            event.acceptProposedAction()
+        else:
+            super().dropEvent(event)

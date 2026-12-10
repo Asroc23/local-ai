@@ -834,6 +834,7 @@ class ChatBubble(QWidget):
 
         self.content = str(content)
         self.role = role
+        self.referencias = []
 
         self.crear_interfaz()
 
@@ -846,21 +847,30 @@ class ChatBubble(QWidget):
         # clicked(bool) se interpreta como acción predeterminada.
         if not isinstance(modo, str):
             modo = 'formato'
-        html, texto = contenido_portapapeles(self.content)
+        contenido = self.content
+        if self.referencias:
+            contenido += '\n\nFuentes recuperadas (cita indica solo coincidencia de identificador):\n' + '\n'.join(
+                f"[{f['id']}] {f['nombre']}, página {f['pagina']}" + (' · citada' if f['citada'] else '')
+                for f in self.referencias)
+        html, texto = contenido_portapapeles(contenido)
         datos = QMimeData()
         if modo == 'formato':
             datos.setHtml(html)
             datos.setText(texto)
-            datos.setData('text/markdown', QByteArray(self.content.encode('utf-8')))
+            datos.setData('text/markdown', QByteArray(contenido.encode('utf-8')))
         elif modo == 'plano':
             datos.setText(texto)
         elif modo == 'markdown':
-            datos.setText(self.content)
-            datos.setData('text/markdown', QByteArray(self.content.encode('utf-8')))
+            datos.setText(contenido)
+            datos.setData('text/markdown', QByteArray(contenido.encode('utf-8')))
         else:
             raise ValueError('Modo de copia desconocido')
         QApplication.clipboard().setMimeData(datos)
         self.confirmacion_respuesta.mostrar()
+
+    def establecer_referencias(self, fuentes):
+        self.referencias = list(fuentes)
+        self.fuentes_documentales.establecer(self.referencias)
 
     def actualizar_contenido(self, contenido):
 
@@ -998,6 +1008,9 @@ class ChatBubble(QWidget):
             self.indicador_generacion = IndicadorGeneracion(self)
             contenedor.addWidget(self.indicador_generacion)
             contenedor.addWidget(self.mensaje)
+            from gui.document_widgets import FuentesDocumentales
+            self.fuentes_documentales = FuentesDocumentales()
+            contenedor.addWidget(self.fuentes_documentales)
             contenedor.addWidget(self.indicador_estado)
             contenedor.addWidget(self.aviso_generacion)
             from gui.theme import icon_for

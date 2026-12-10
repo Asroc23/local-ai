@@ -243,7 +243,7 @@ class Database:
     # GUARDAR MENSAJE
     # ==========================================
 
-    def save_message(self, conversation_id, role, content):
+    def save_message(self, conversation_id, role, content, referencias=None):
         try:
             with self.connect() as connection:
                 cursor = connection.cursor()
@@ -251,7 +251,11 @@ class Database:
                     INSERT INTO messages (conversation_id, role, content)
                     VALUES (?, ?, ?)
                 """, (conversation_id, role, content))
+                if referencias:
+                    from backend.document_references import guardar_referencias_en_transaccion
+                    guardar_referencias_en_transaccion(connection, conversation_id, cursor.lastrowid, referencias)
                 connection.commit()
+                return cursor.lastrowid
 
         except sqlite3.Error as e:
             raise DatabaseError(

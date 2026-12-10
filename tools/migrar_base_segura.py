@@ -14,7 +14,8 @@ from backend.database import Database
 from backend.database_lock import adquirir
 from backend.generation_store import GenerationStore
 
-TABLAS = ('conversations', 'messages', 'memory', 'conversation_files', 'generations', 'generation_schema')
+TABLAS = ('conversations', 'messages', 'memory', 'conversation_files', 'generations', 'generation_schema',
+          'rag_documents', 'rag_chunks', 'document_references')
 
 
 def sha(path):
@@ -99,6 +100,12 @@ def migrar(ruta, lock):
     db = Database(str(ruta))
     try:
         db.migrar_frontera_resumen()
+        from backend.document_index import crear_indice
+        from backend.document_references import crear_tabla_referencias
+        crear_indice(db)
+        with closing(db.connect()) as con, con:
+            con.execute('BEGIN IMMEDIATE')
+            crear_tabla_referencias(con)
         if migrada:
             # Database reutiliza el bloqueo ya adquirido y no recupera en __init__.
             GenerationStore(db)._recuperar_abandonadas()

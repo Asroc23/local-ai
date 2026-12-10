@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QWidget, QLabel
 from gui.config_service import ConfigService, validar
-from gui.settings_window import SettingsWindow, ModelQuery
+from gui.settings_window import SettingsWindow, ModelQuery, EmbeddingQuery
 from backend.secondary_coordinator import Coordinador, Trabajo
 
 APP = QApplication.instance() or QApplication([])
@@ -50,6 +50,20 @@ class UI8Tests(unittest.TestCase):
             with self.subTest(host=host, puerto=puerto):
                 with self.assertRaises(ValueError): validar(host, puerto, modelo)
         self.assertEqual(validar('::1', 1234, 'modelo').url, 'http://[::1]:1234/v1')
+
+    def test_preferencias_documentales_y_prueba_simulada(self):
+        self.d.rag_activo.setChecked(False)
+        self.d.modelo_embeddings.setText('modelo-vectorial')
+        self.d.aplicar()
+        self.assertEqual(self.v.config_service.cargar_documentos(), (False, 'modelo-vectorial'))
+        salida = []
+        async def simular(*args, **kwargs):
+            return [[0.] * 768]
+        with patch('backend.document_embeddings.embeddings', side_effect=simular):
+            consulta = EmbeddingQuery(1, validar('host', 80, 'chat'), 'modelo-vectorial')
+            consulta.resultado.connect(lambda *datos: salida.append(datos))
+            consulta.run()
+        self.assertEqual(salida, [(1, None)])
 
     def test_persistencia_y_reapertura(self):
         self.d.host.setText('172.16.0.40')

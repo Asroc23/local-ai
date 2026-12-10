@@ -111,6 +111,11 @@ class ControlRecepcion:
         with self._lock:
             return self._cancelada
 
+    @property
+    def solicitada(self):
+        with self._lock:
+            return self._solicitada
+
     def registrar_incidencia_limpieza(self, tipo):
         with self._lock:
             self._incidencia_limpieza = tipo

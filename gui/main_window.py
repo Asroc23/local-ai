@@ -4,6 +4,8 @@
 
 import asyncio
 import threading
+import os
+import hashlib
 from dataclasses import replace
 from contextlib import aclosing
 from uuid import uuid4
@@ -53,6 +55,7 @@ from backend.summary_work import capturar_trabajo_memoria
 from backend.lmstudio_errors import LMStudioProtocolError, LMStudioTimeout
 from gui.memory_window import MemoryWindow
 from gui.chat_bubble import ChatBubble
+from gui.document_widgets import DocumentoIncorporado
 from gui.empty_state import EmptyState
 from gui.custom_dialog import (
     ConfirmDialog,
@@ -91,6 +94,43 @@ class DelegadoHistorial(QStyledItemDelegate):
 # ==========================================
 # WORKER
 # ==========================================
+
+class DocumentWorker(QThread):
+    incorporado = Signal(str, object)
+    fallo = Signal(str, str)
+
+    def __init__(self, controller, conversation_id, rutas):
+        super().__init__()
+        self.controller, self.conversation_id, self.rutas = controller, conversation_id, rutas
+        self.cancelado = threading.Event()
+
+    def run(self):
+        vistos = set()
+        for doc in self.controller.document_service.documentos:
+            try:
+                with open(doc['ruta'], 'rb') as archivo:
+                    vistos.add(hashlib.file_digest(archivo, 'sha256').digest())
+            except OSError:
+                continue
+        for ruta in self.rutas:
+            if self.cancelado.is_set():
+                break
+            try:
+                with open(ruta, 'rb') as archivo:
+                    huella = hashlib.file_digest(archivo, 'sha256').digest()
+                if huella in vistos:
+                    raise ValueError('El documento ya está asociado a esta conversación.')
+                if self.cancelado.is_set():
+                    break
+                with self.controller._bloqueo_generacion:
+                    if self.controller.conversation_id != self.conversation_id:
+                        raise RuntimeError('La conversación activa cambió.')
+                    documento = self.controller.adjuntar_pdf(ruta)
+                vistos.add(huella)
+                self.incorporado.emit(ruta, documento)
+            except Exception as exc:
+                self.fallo.emit(ruta, str(exc))
+
 
 class ChatWorker(QThread):
 
@@ -340,6 +380,10 @@ class MainWindow(QMainWindow):
         self._trabajo_actual = None
         self._worker_secundario = None
         self._consultas_modelos = set()
+        self._documentos_pendientes = {}
+        self._document_worker = None
+        self._enviar_tras_documentos = False
+        self.setAcceptDrops(True)
         self.ventana_configuracion = None
         self._cerrando = False
         self._metricas_secundarias = {}
@@ -632,6 +676,7 @@ class MainWindow(QMainWindow):
         boton_enviar.setObjectName('enviar')
         contenido_compositor.addWidget(boton_archivo, 0, Qt.AlignmentFlag.AlignBottom)
         contenido_compositor.addWidget(entrada, 1)
+        entrada.pdfDropped.connect(self.agregar_adjuntos)
         contenido_compositor.addWidget(boton_enviar, 0, Qt.AlignmentFlag.AlignBottom)
         panel_entrada.addWidget(compositor)
 
@@ -675,6 +720,13 @@ class MainWindow(QMainWindow):
             1
         )
 
+        self.panel_adjuntos = QWidget()
+        self.panel_adjuntos.setObjectName('panel_adjuntos')
+        self.lista_adjuntos = QVBoxLayout(self.panel_adjuntos)
+        self.lista_adjuntos.setContentsMargins(12, 0, 12, 0)
+        self.lista_adjuntos.setSpacing(4)
+        self.panel_adjuntos.hide()
+        panel_chat.addWidget(self.panel_adjuntos)
         panel_chat.addLayout(
             panel_entrada
         )
@@ -753,6 +805,12 @@ class MainWindow(QMainWindow):
         if self.config_service is not None:
             config = self.config_service.cargar()
             self.config_service.aplicar(config)
+            activo, modelo_documental = self.config_service.cargar_documentos()
+            self.controller.rag_habilitado = activo
+            self.controller.modelo_embeddings = modelo_documental
+            servicio = getattr(self.controller, 'document_service', None)
+            if servicio is not None and hasattr(servicio, 'limites'):
+                servicio.limites = self.config_service.cargar_limites_documentos()
             self.modelo_chat.setText(config.modelo)
         self.tema = self.settings.value('tema', 'claro')
         if self.tema not in ('claro', 'oscuro'):
@@ -1009,6 +1067,8 @@ class MainWindow(QMainWindow):
             return
         if self._generacion_activa is not None:
             return
+        if self._document_worker is not None:
+            return
 
         if self.controller.conversation_id is None:
 
@@ -1029,6 +1089,11 @@ class MainWindow(QMainWindow):
             .text()
             .strip()
         )
+
+        if self._documentos_pendientes.get(self.controller.conversation_id):
+            self._enviar_tras_documentos = bool(prompt)
+            self.incorporar_adjuntos()
+            return
 
         if not prompt:
 
@@ -1201,6 +1266,7 @@ class MainWindow(QMainWindow):
         self._texto_respuesta = resultado.texto
         self._fragmentos_pendientes.clear()
         self.generacion_terminada()
+        self.burbuja_ia.establecer_referencias(getattr(self.controller, 'ultimas_referencias', []))
         performance.marca(generacion_id, "finalizacion_visual")
         performance.marca(generacion_id, "puntos_ocultos")
         if datos.get('completa') and not self._cerrando:
@@ -1454,7 +1520,10 @@ class MainWindow(QMainWindow):
                 self._programar_ajuste_navegacion()
             elif resultado is not None and resultado.estado == 'completa':
                 self.generacion_terminada()
+                self.burbuja_ia.establecer_referencias(getattr(self.controller, 'ultimas_referencias', []))
                 avisos = []
+                if getattr(self.controller, 'documentos_alternativa_lexica', False):
+                    avisos.append('No se pudieron utilizar embeddings; se usó búsqueda léxica.')
                 if resultado.error_persistencia:
                     avisos.append('No se pudo guardar la respuesta.')
                 elif resultado.error_procesamiento:
@@ -1509,6 +1578,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             if not self._cerrando:
                 self._cerrando = True
+                if self._document_worker is not None:
+                    self._document_worker.cancelado.set()
                 if self._generacion_activa is not None and hasattr(self, 'burbuja_ia'):
                     self.burbuja_ia.indicador_generacion.establecer(None)
                 descartados, activa = self.coordinador.cerrar()
@@ -1551,7 +1622,7 @@ class MainWindow(QMainWindow):
 
     def nueva_conversacion(self):
 
-        if self._generacion_activa is not None:
+        if self._generacion_activa is not None or self._document_worker is not None:
             return
 
         self.controller.limpiar_documento()
@@ -1561,6 +1632,7 @@ class MainWindow(QMainWindow):
             conversation_id = (
                 self.controller.nueva_conversacion()
             )
+            self._mostrar_adjuntos()
             self._reiniciar_navegacion()
 
             # ==========================================
@@ -1716,7 +1788,7 @@ class MainWindow(QMainWindow):
         item
     ):
 
-        if self._generacion_activa is not None:
+        if self._generacion_activa is not None or self._document_worker is not None:
             return
 
         try:
@@ -1734,6 +1806,8 @@ class MainWindow(QMainWindow):
             if resultado is None:
 
                 return
+
+            self._mostrar_adjuntos()
 
             self._reiniciar_navegacion()
             self.titulo_chat.setText(item.toolTip() or item.text())
@@ -1776,6 +1850,9 @@ class MainWindow(QMainWindow):
             )
             consultar_estados = getattr(self.controller, 'estados_generaciones', None)
             estados = consultar_estados(conversation_id) if consultar_estados else {}
+            from backend.document_references import leer_referencias
+            from backend.database import Database
+            referencias_por_mensaje = leer_referencias(db, conversation_id) if isinstance(db, Database) else {}
 
             # Agrupar los PDF por el ID del último mensaje
             # existente cuando se adjuntaron.
@@ -1813,11 +1890,7 @@ class MainWindow(QMainWindow):
                 caracteres
             ):
 
-                burbuja_archivo = ChatBubble(
-                    f"📄  {nombre_archivo}\n"
-                    f"PDF · {caracteres:,} caracteres",
-                    "user"
-                )
+                burbuja_archivo = DocumentoIncorporado(nombre_archivo)
 
                 self.layout_mensajes.insertWidget(
                     self.layout_mensajes.count() - 1,
@@ -1837,6 +1910,8 @@ class MainWindow(QMainWindow):
                         content,
                         role
                     )
+                    if role == 'assistant' and mensaje_id in referencias_por_mensaje:
+                        burbuja.establecer_referencias(referencias_por_mensaje[mensaje_id])
                     if mensaje_id in estados:
                         detalle = estados[mensaje_id]
                         if isinstance(detalle, tuple):
@@ -1895,7 +1970,7 @@ class MainWindow(QMainWindow):
 
     def eliminar_conversacion(self):
 
-        if self._generacion_activa is not None:
+        if self._generacion_activa is not None or self._document_worker is not None:
             return
 
         item = self.historial.currentItem()
@@ -1972,6 +2047,8 @@ class MainWindow(QMainWindow):
 
                 return
 
+            self._documentos_pendientes.pop(conversation_id, None)
+
             # ==========================================
             # SI ERA LA CONVERSACIÓN ACTUAL
             # ==========================================
@@ -1982,6 +2059,7 @@ class MainWindow(QMainWindow):
             ):
 
                 self.controller.conversation_id = None
+                self._mostrar_adjuntos()
                 self._reiniciar_navegacion()
 
                 self.controller.messages = [
@@ -2122,72 +2200,154 @@ class MainWindow(QMainWindow):
     # ADJUNTAR ARCHIVO
     # ==========================================
 
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and all(url.isLocalFile() and url.toLocalFile().lower().endswith('.pdf') for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        if self._generacion_activa is None and self._document_worker is None:
+            self.agregar_adjuntos([url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()])
+            event.acceptProposedAction()
+
     def adjuntar_archivo(self):
-
-        if self._generacion_activa is not None:
+        if self._generacion_activa is not None or self._document_worker is not None:
             return
+        rutas, _ = QFileDialog.getOpenFileNames(self, 'Seleccionar PDF', '', 'Archivos PDF (*.pdf)')
+        self.agregar_adjuntos(rutas)
 
-        ruta, _ = QFileDialog.getOpenFileName(
-            self,
-            "Seleccionar archivo",
-            "",
-            "Archivos PDF (*.pdf)"
-        )
-
-        if not ruta:
+    def agregar_adjuntos(self, rutas):
+        cid = self.controller.conversation_id
+        if cid is None or self._cerrando or self._document_worker is not None or self._generacion_activa is not None:
             return
+        pendientes = self._documentos_pendientes.setdefault(cid, [])
+        limites = getattr(getattr(self.controller, 'document_service', None), 'limites', {'max_documentos': 10, 'max_mb': 50})
+        errores = []
+        for ruta in rutas:
+            ruta = os.path.realpath(ruta)
+            if ruta in pendientes:
+                errores.append(f'{os.path.basename(ruta)} ya está pendiente.')
+            elif len(pendientes) >= limites['max_documentos']:
+                errores.append(f"Se permiten hasta {limites['max_documentos']} documentos por envío.")
+                break
+            elif not ruta.lower().endswith('.pdf') or not os.path.isfile(ruta):
+                errores.append(f'{os.path.basename(ruta)} no es un PDF válido.')
+            elif os.path.getsize(ruta) > limites['max_mb'] * 1024 * 1024:
+                errores.append(f"{os.path.basename(ruta)} supera {limites['max_mb']} MB.")
+            else:
+                pendientes.append(ruta)
+        self._mostrar_adjuntos()
+        if errores:
+            self.statusBar().showMessage(' '.join(errores), 8000)
 
-        try:
+    def _mostrar_adjuntos(self):
+        while self.lista_adjuntos.count():
+            item = self.lista_adjuntos.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        cid = self.controller.conversation_id
+        pendientes = self._documentos_pendientes.get(cid, [])
+        for ruta in pendientes:
+            tarjeta = QWidget()
+            tarjeta.setObjectName('tarjeta_pdf')
+            fila = QHBoxLayout(tarjeta)
+            fila.setContentsMargins(8, 2, 8, 2)
+            try:
+                tamano = os.path.getsize(ruta)
+            except OSError:
+                tamano = 0
+            estado = 'Preparando' if self._document_worker is not None else 'Pendiente'
+            etiqueta = QLabel(f'📄  {os.path.basename(ruta)} · {tamano / 1024:.1f} KB · {estado}')
+            etiqueta.setTextFormat(Qt.TextFormat.PlainText)
+            etiqueta.setToolTip(ruta)
+            fila.addWidget(etiqueta, 1)
+            quitar = QPushButton('×')
+            quitar.setAccessibleName('Quitar ' + os.path.basename(ruta))
+            quitar.setEnabled(self._document_worker is None)
+            quitar.clicked.connect(lambda _checked=False, r=ruta, c=cid: self._quitar_adjunto(c, r))
+            fila.addWidget(quitar)
+            self.lista_adjuntos.addWidget(tarjeta)
+        if pendientes:
+            incorporar = QPushButton('Incorporar documentos' if self._document_worker is None else 'Cancelar preparación')
+            if self._document_worker is None:
+                incorporar.clicked.connect(self.incorporar_adjuntos)
+            else:
+                incorporar.clicked.connect(self._cancelar_adjuntos)
+            self.lista_adjuntos.addWidget(incorporar)
+        self.panel_adjuntos.setVisible(bool(pendientes))
 
-            documento = self.controller.adjuntar_pdf(
-                ruta
-            )
+    def _quitar_adjunto(self, cid, ruta):
+        pendientes = self._documentos_pendientes.get(cid, [])
+        if ruta in pendientes:
+            pendientes.remove(ruta)
+        self._mostrar_adjuntos()
 
-            texto = documento["texto"]
+    def _cancelar_adjuntos(self):
+        if self._document_worker is not None:
+            self._enviar_tras_documentos = False
+            self._document_worker.cancelado.set()
+            self.statusBar().showMessage('Cancelando preparación…')
 
-            # ==========================================
-            # OBTENER NOMBRE DEL ARCHIVO
-            # ==========================================
+    def incorporar_adjuntos(self):
+        cid = self.controller.conversation_id
+        rutas = list(self._documentos_pendientes.get(cid, []))
+        if not rutas or self._document_worker is not None or self._cerrando:
+            return
+        limites = getattr(getattr(self.controller, 'document_service', None), 'limites', {'max_documentos': 10})
+        if len(rutas) > limites['max_documentos']:
+            self._enviar_tras_documentos = False
+            self.statusBar().showMessage(f"Se permiten hasta {limites['max_documentos']} documentos por envío.", 8000)
+            return
+        if self.coordinador.ocupado():
+            self.statusBar().showMessage('Espera a que termine el trabajo actual.', 5000)
+            self._enviar_tras_documentos = False
+            return
+        worker = DocumentWorker(self.controller, cid, rutas)
+        self._document_worker = worker
+        self._consultas_modelos.add(worker)
+        self.entrada.setEnabled(False)
+        self.boton_archivo.setEnabled(False)
+        self.boton_enviar.setEnabled(False)
+        worker.incorporado.connect(self._documento_incorporado)
+        worker.fallo.connect(self._documento_fallo)
+        worker.finished.connect(self._documentos_finalizados)
+        self.statusBar().showMessage('Preparando documentos…')
+        self._mostrar_adjuntos()
+        worker.start()
 
-            import os
+    def _documento_incorporado(self, ruta, documento):
+        worker = self.sender()
+        pendientes = self._documentos_pendientes.get(worker.conversation_id, [])
+        if ruta in pendientes:
+            pendientes.remove(ruta)
+        if worker.conversation_id == self.controller.conversation_id and not self._cerrando:
+            burbuja = DocumentoIncorporado(documento['nombre'])
+            self.layout_mensajes.insertWidget(self.layout_mensajes.count() - 1, burbuja)
+        self._mostrar_adjuntos()
 
-            nombre_archivo = documento["nombre"]
+    def _documento_fallo(self, ruta, error):
+        self._enviar_tras_documentos = False
+        self.statusBar().showMessage(f'{os.path.basename(ruta)}: {error}', 10000)
 
-            # ==========================================
-            # MOSTRAR ARCHIVO EN EL CHAT
-            # ==========================================
-
-            burbuja_archivo = ChatBubble(
-                f"📄  {nombre_archivo}\n"
-                f"PDF · {len(texto):,} caracteres",
-                "user"
-            )
-
-            self.layout_mensajes.insertWidget(
-                self.layout_mensajes.count() - 1,
-                burbuja_archivo
-            )
-
-            # ==========================================
-            # INFORMACIÓN EN TERMINAL
-            # ==========================================
-
-            print("=" * 60)
-            print("PDF SELECCIONADO")
-            print("=" * 60)
-            print(f"Archivo: {ruta}")
-            print(f"Nombre: {nombre_archivo}")
-            print(f"Caracteres: {len(texto)}")
-            print("=" * 60)
-
-        except Exception as e:
-
-            self.mostrar_error(
-                str(e)
-            )
-
-
-# ==========================================
+    def _documentos_finalizados(self):
+        worker = self.sender()
+        self._consultas_modelos.discard(worker)
+        if worker is self._document_worker:
+            self._document_worker = None
+        if not self._cerrando:
+            self.entrada.setEnabled(True)
+            self.boton_archivo.setEnabled(True)
+            self.boton_enviar.setEnabled(True)
+            if self.statusBar().currentMessage() in ('Preparando documentos…', 'Cancelando preparación…'):
+                self.statusBar().clearMessage()
+        self._mostrar_adjuntos()
+        enviar = self._enviar_tras_documentos and not self._cerrando and not self._documentos_pendientes.get(worker.conversation_id)
+        self._enviar_tras_documentos = False
+        worker.deleteLater()
+        self._completar_cierre_si_seguro()
+        if enviar:
+            self.enviar_mensaje()
 # INICIAR GUI
 # ==========================================
 

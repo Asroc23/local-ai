@@ -42,6 +42,10 @@ def stylesheet(theme):
     QFrame#bloqueCodigo, QFrame#bloqueTabla {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 10px; }}
     QFrame#bloqueCodigo QPlainTextEdit {{ background: {p['surface']}; color: {p['text']}; border: none; font-family: monospace; font-size: 13px; padding: 6px; }}
     QWidget#compositor {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 18px; }}
+    QWidget#tarjeta_pdf {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 8px; }}
+    QWidget#documento_incorporado, QWidget#fuentes_documentales {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 9px; }}
+    QLabel#documento_nombre, QLabel#fuentes_titulo {{ font-weight: 600; }}
+    QLabel#documento_secundario, QLabel#fuentes_detalle, QLabel#fuentes_nota {{ color: {p['muted']}; font-size: 11px; }}
     QWidget#compositor QPlainTextEdit {{ background: transparent; border: none; padding: 7px; }}
     QPushButton#adjuntar, QPushButton#boton_panel, QPushButton#configuracion {{ background: transparent; border: none; padding: 6px; }}
     QPushButton#adjuntar:hover, QPushButton#boton_panel:hover, QPushButton#configuracion:hover {{ background: {p['hover']}; }}

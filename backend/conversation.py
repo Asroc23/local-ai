@@ -84,7 +84,8 @@ class ConversationService:
         self,
         conversation_id,
         role,
-        content
+        content,
+        referencias=None
     ):
 
         if not content or not content.strip():
@@ -93,10 +94,13 @@ class ConversationService:
                 "El contenido del mensaje no puede estar vacío."
             )
 
-        self.db.save_message(
+        if referencias is None:
+            return self.db.save_message(conversation_id, role, content)
+        return self.db.save_message(
             conversation_id,
             role,
-            content
+            content,
+            referencias=referencias
         )
 
     # ==========================================

@@ -2,9 +2,9 @@
 import asyncio
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
-    QWidget, QFormLayout, QLineEdit, QComboBox, QPushButton, QLabel, QDialogButtonBox)
+    QWidget, QFormLayout, QLineEdit, QComboBox, QPushButton, QLabel, QDialogButtonBox, QCheckBox, QSpinBox, QScrollArea)
 from backend.lmstudio import LMStudioClient
-from gui.config_service import validar
+from gui.config_service import validar, validar_limites, LIMITES_DOCUMENTOS
 
 
 class ModelQuery(QThread):
@@ -32,6 +32,24 @@ class ModelQuery(QThread):
             self.resultado.emit(self.token, modelos, None)
         except Exception as exc:
             self.resultado.emit(self.token, None, f'{type(exc).__name__}: {exc}')
+
+
+class EmbeddingQuery(QThread):
+    resultado = Signal(int, object)
+
+    def __init__(self, token, conexion, modelo, parent=None):
+        super().__init__(parent)
+        self.token, self.conexion, self.modelo = token, conexion, modelo
+
+    def run(self):
+        from backend.document_embeddings import embeddings
+        try:
+            vectores = asyncio.run(embeddings(self.conexion.url, self.modelo, ['Prueba de conexión'], tipo='consulta'))
+            if len(vectores) != 1 or len(vectores[0]) != 768:
+                raise ValueError('La dimensión recibida no es 768.')
+            self.resultado.emit(self.token, None)
+        except Exception as exc:
+            self.resultado.emit(self.token, f'{type(exc).__name__}: {exc}')
 
 
 class SettingsWindow(QDialog):
@@ -81,6 +99,40 @@ class SettingsWindow(QDialog):
         nota.setWordWrap(True)
         mform.addRow(nota)
         self.tabs.addTab(modelos, 'Modelo')
+        documentos = QWidget()
+        dform = QFormLayout(documentos)
+        activo, modelo_documental = self.service.cargar_documentos()
+        self.rag_activo = QCheckBox('Activar recuperación documental')
+        self.rag_activo.setChecked(activo)
+        self.modelo_embeddings = QLineEdit(modelo_documental)
+        self.probar_embeddings = QPushButton('Probar embeddings')
+        self.estado_embeddings = QLabel('Sin comprobar')
+        self.estado_embeddings.setWordWrap(True)
+        dform.addRow(self.rag_activo)
+        dform.addRow('Modelo de embeddings', self.modelo_embeddings)
+        self.limites_documentos = {}
+        valores_limites = self.service.cargar_limites_documentos()
+        for clave, etiqueta, minimo, maximo in (
+            ('max_documentos', 'Máximo de documentos', 1, 100), ('max_mb', 'Máximo por PDF (MB)', 1, 512),
+            ('fragmento', 'Fragmento (tokens aproximados)', 32, 4096), ('solapamiento', 'Solapamiento', 0, 4095),
+            ('candidatos', 'Fragmentos candidatos', 1, 64), ('presupuesto', 'Presupuesto documental', 1, 1000000),
+            ('contexto', 'Contexto manual', 256, 1000000), ('reserva', 'Reserva para respuesta', 1, 999999)):
+            control = QSpinBox()
+            control.setRange(minimo, maximo)
+            control.setValue(valores_limites[clave])
+            self.limites_documentos[clave] = control
+            dform.addRow(etiqueta, control)
+        nota_documentos = QLabel('Las estimaciones son conservadoras y no garantizan la tokenización exacta del modelo.')
+        nota_documentos.setWordWrap(True)
+        dform.addRow(nota_documentos)
+        dform.addRow(self.probar_embeddings)
+        dform.addRow('Estado', self.estado_embeddings)
+        area_documentos = QScrollArea()
+        area_documentos.setWidgetResizable(True)
+        area_documentos.setWidget(documentos)
+        self.tabs.addTab(area_documentos, 'Documentos')
+        self.probar_embeddings.clicked.connect(self.consultar_embeddings)
+        self.modelo_embeddings.textChanged.connect(self.cambio_servidor)
         apariencia = QWidget()
         aform = QFormLayout(apariencia)
         self.tema = QComboBox()
@@ -124,7 +176,33 @@ class SettingsWindow(QDialog):
     def cambio_servidor(self):
         self.token += 1
         self.estado.setText('Sin comprobar')
+        self.estado_embeddings.setText('Sin comprobar')
         self.actualizar_url()
+
+    def consultar_embeddings(self):
+        try:
+            conexion = self.valores()
+            modelo = self.modelo_embeddings.text().strip()
+            if not modelo:
+                raise ValueError('Introduce un modelo de embeddings válido.')
+        except ValueError as exc:
+            self.estado_embeddings.setText(str(exc))
+            return
+        self.token += 1
+        self.estado_embeddings.setText('Probando embeddings…')
+        worker = EmbeddingQuery(self.token, conexion, modelo, self.ventana)
+        self.ventana._consultas_modelos.add(worker)
+        worker.resultado.connect(self.recibir_embeddings)
+        def terminado():
+            self.ventana._consultas_modelos.discard(worker)
+            self.ventana._completar_cierre_si_seguro()
+        worker.finished.connect(terminado)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def recibir_embeddings(self, token, error):
+        if token == self.token and self.isVisible():
+            self.estado_embeddings.setText('Error: ' + error if error else 'Conectado · dimensión 768')
 
     def consultar(self):
         try:
@@ -171,19 +249,37 @@ class SettingsWindow(QDialog):
                                  else 'Capacidades no indicadas por el servidor')
 
     def restablecer(self):
+        from backend.document_embeddings import NOMIC
         cfg = self.service.defaults
         self.host.setText(cfg.host)
         self.puerto.setText(str(cfg.puerto))
         self.modelo.setCurrentText(cfg.modelo)
         self.tema.setCurrentIndex(0)
+        self.rag_activo.setChecked(True)
+        self.modelo_embeddings.setText(NOMIC)
+        for clave, control in self.limites_documentos.items():
+            control.setValue(LIMITES_DOCUMENTOS[clave])
 
     def aplicar(self):
         try:
             cfg = self.valores()
             actual = self.service.cargar()
-            if cfg != actual and self.ventana.operaciones_pendientes():
+            documentos = (self.rag_activo.isChecked(), self.modelo_embeddings.text().strip())
+            limites = validar_limites({k: campo.value() for k, campo in self.limites_documentos.items()})
+            if (cfg != actual or documentos != self.service.cargar_documentos() or limites != self.service.cargar_limites_documentos()) and self.ventana.operaciones_pendientes():
                 raise RuntimeError('Hay operaciones activas o pendientes. Espera a que terminen antes de cambiar la conexión o el modelo.')
+            if not documentos[1] or any(ord(c) < 32 for c in documentos[1]):
+                raise ValueError('Introduce un modelo de embeddings válido.')
             self.service.guardar(cfg)
+            self.service.guardar_documentos(self.rag_activo.isChecked(), self.modelo_embeddings.text())
+            self.service.guardar_limites_documentos(limites)
+            controlador = getattr(self.ventana, 'controller', None)
+            if controlador is not None:
+                controlador.rag_habilitado = self.rag_activo.isChecked()
+                controlador.modelo_embeddings = self.modelo_embeddings.text().strip()
+                servicio = getattr(controlador, 'document_service', None)
+                if servicio is not None and hasattr(servicio, 'limites'):
+                    servicio.limites = limites
             if cfg != actual:
                 self.service.aplicar(cfg)
             self.ventana.modelo_chat.setText(cfg.modelo)
