@@ -1,3 +1,5 @@
+from gui.theme import ASSETS
+from gui.highlighter import CodeHighlighter
 
 # ==========================================
 # BURBUJA DE CHAT
@@ -192,6 +194,43 @@ def _normalizar_tablas_texto(texto):
         resultado += "\n"
     return resultado
 
+def normalizar_listas_inequivocas(texto):
+    """Separa listas consecutivas de un párrafo anterior para el renderizador."""
+    lineas = texto.splitlines(keepends=True)
+    patron = re.compile(r'^ {0,3}[-*+]\s+\S')
+    resultado = []
+    dentro_de_codigo = False
+    for indice, linea in enumerate(lineas):
+        if re.match(r'^ {0,3}`{3,}', linea):
+            dentro_de_codigo = not dentro_de_codigo
+        if (not dentro_de_codigo and indice and indice + 1 < len(lineas) and patron.match(linea)
+                and patron.match(lineas[indice + 1]) and lineas[indice - 1].strip()
+                and not patron.match(lineas[indice - 1])
+                and not re.match(r'^ {0,3}#{1,6}\s', lineas[indice - 1])):
+            resultado.append('\n')
+        resultado.append(linea)
+    return ''.join(resultado)
+
+
+def html_tipografico(html):
+    """Evita el escalado predeterminado de h1–h6 de QTextDocument."""
+    tamanos = {'1': 22, '2': 19, '3': 17, '4': 15, '5': 15, '6': 15}
+    html = re.sub(r'<h([1-6])(?:\s[^>]*)?>',
+                  lambda m: f'<p style="font-size:{tamanos[m.group(1)]}px; font-weight:600; margin-top:8px; margin-bottom:4px;">', html)
+    return re.sub(r'</h[1-6]>', '</p>', html)
+
+
+def configurar_documento(navegador):
+    from PySide6.QtGui import QFontDatabase
+    fuente = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+    fuente.setPixelSize(14)
+    navegador.document().setDefaultFont(fuente)
+    navegador.document().setDefaultStyleSheet(
+        'p {font-size:14px; font-weight:400; margin-top:4px; margin-bottom:6px; line-height:125%;}'
+        'li {font-size:14px; line-height:125%;} strong, b {font-weight:600;}'
+        'th {font-size:14px; font-weight:600;} td {font-size:14px; font-weight:400;}')
+
+
 class BloqueCodigo(QFrame):
 
     def __init__(self, codigo, lenguaje="Código", parent=None):
@@ -201,43 +240,7 @@ class BloqueCodigo(QFrame):
         self.lenguaje = lenguaje.upper()
 
         self.setObjectName("bloqueCodigo")
-        self.setStyleSheet("""
-            QFrame#bloqueCodigo {
-                background-color: #1e1e1e;
-                border: 1px solid #3c3c3c;
-                border-radius: 8px;
-            }
-
-            QLabel {
-                color: #d4d4d4;
-                border: none;
-                font-size: 11px;
-                font-weight: 600;
-            }
-
-            QPushButton {
-                background-color: #303030;
-                color: #f1f1f1;
-                border: 1px solid #505050;
-                border-radius: 5px;
-                padding: 4px 9px;
-                font-size: 11px;
-            }
-
-            QPushButton:hover {
-                background-color: #454545;
-            }
-
-            QPlainTextEdit {
-                background-color: #1e1e1e;
-                color: #d4d4d4;
-                border: none;
-                padding: 8px;
-                font-family: monospace;
-                font-size: 13px;
-                selection-background-color: #264f78;
-            }
-        """)
+        self.setStyleSheet('')
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
@@ -265,8 +268,13 @@ class BloqueCodigo(QFrame):
         layout.addLayout(encabezado)
 
         self.editor = QPlainTextEdit()
+        from PySide6.QtGui import QFontDatabase
+        fuente_codigo = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        fuente_codigo.setPixelSize(13)
+        self.editor.setFont(fuente_codigo)
         self.editor.setReadOnly(True)
         self.editor.setPlainText(self.codigo)
+        self.highlighter = CodeHighlighter(self.editor.document(), lenguaje)
         self.editor.setLineWrapMode(
             QPlainTextEdit.LineWrapMode.NoWrap
         )
@@ -296,7 +304,7 @@ class BloqueCodigo(QFrame):
         altura_linea = math.ceil(QFontMetricsF(editor.font()).lineSpacing())
         altura = (lineas * altura_linea + 2 * margen
                   + 2 * editor.frameWidth() + altura_barra + 8)
-        altura = max(100, min(int(altura), 420))
+        altura = max(48, min(int(altura), 420))
         if editor.minimumHeight() != altura or editor.maximumHeight() != altura:
             editor.setFixedHeight(altura)
 
@@ -360,13 +368,7 @@ class BloqueTabla(QFrame):
         self._pesos_tabla = None
         self._clave_pesos = None
         self.setObjectName("bloqueTabla")
-        self.setStyleSheet("""
-            QFrame#bloqueTabla { background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; }
-            QPushButton { background-color: #dbeafe; color: #1e40af; border: 1px solid #bfdbfe;
-                          border-radius: 5px; padding: 4px 9px; font-size: 11px; }
-            QPushButton:hover { background-color: #bfdbfe; }
-            QTextBrowser { background-color: #ffffff; color: #334155; border: none; padding: 4px; }
-        """)
+        self.setStyleSheet('QTextBrowser { background: palette(base); }')
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         encabezado = QHBoxLayout()
@@ -378,12 +380,13 @@ class BloqueTabla(QFrame):
         encabezado.addWidget(self.boton_copiar)
         layout.addLayout(encabezado)
         self.navegador = QTextBrowser(self)
+        configurar_documento(self.navegador)
         self.navegador.setReadOnly(True)
         self.navegador.setOpenExternalLinks(False)
         self.navegador.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.navegador.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.navegador.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
-        self.navegador.setHtml(tabla_html)
+        self.aplicar_tema()
         opcion = self.navegador.document().defaultTextOption()
         opcion.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.navegador.document().setDefaultTextOption(opcion)
@@ -394,7 +397,20 @@ class BloqueTabla(QFrame):
         self.temporizador_ajuste = QTimer(self)
         self.temporizador_ajuste.setSingleShot(True)
         self.temporizador_ajuste.timeout.connect(self.ajustar_altura)
+        self.navegador.horizontalScrollBar().rangeChanged.connect(
+            lambda *_: self.temporizador_ajuste.start(0))
         self.temporizador_ajuste.start(0)
+
+    def aplicar_tema(self):
+        from gui.theme import PALETTES
+        app = QApplication.instance()
+        tema = app.property('local_ai_theme') if app else None
+        p = PALETTES.get(tema, PALETTES['claro'])
+        html = self.tabla_html.replace('<th style="', f'<th bgcolor="{p["selected"]}" style="color:{p["text"]}; ')
+        html = html.replace('<td style="', f'<td bgcolor="{p["bg"]}" style="color:{p["text"]}; ')
+        self.navegador.setHtml(html)
+        if hasattr(self, 'temporizador_ajuste'):
+            self.temporizador_ajuste.start(0)
 
     def copiar_tabla(self):
         datos = QMimeData()
@@ -435,13 +451,17 @@ class BloqueTabla(QFrame):
         suma = sum(pesos)
         porcentajes = [(110 + extra * peso / suma) * 100 / ancho for peso in pesos]
         formato = tabla.format()
+        from gui.theme import PALETTES
+        from PySide6.QtGui import QColor
+        tema = QApplication.instance().property('local_ai_theme')
+        formato.setBorderBrush(QColor(PALETTES.get(tema, PALETTES['claro'])['border']))
         formato.setColumnWidthConstraints([
             QTextLength(QTextLength.Type.PercentageLength, porcentaje)
             for porcentaje in porcentajes
         ])
         tabla.setFormat(formato)
         documento.setTextWidth(ancho)
-        altura = min(420, max(60, int(documento.size().height()) + 28))
+        altura = min(420, max(60, int(documento.size().height()) + 20))
         if self.navegador.minimumHeight() != altura or self.navegador.maximumHeight() != altura:
             self.navegador.setFixedHeight(altura)
 
@@ -474,6 +494,8 @@ class MensajeMarkdown(QWidget):
         self.layout_contenido.setContentsMargins(0, 0, 0, 0)
         self.layout_contenido.setSpacing(8)
         self.streaming_browser = None
+        self._stream_pendiente = ""
+        self._stream_provisional = None
 
     def limpiar_contenido(self):
         while self.layout_contenido.count():
@@ -486,58 +508,29 @@ class MensajeMarkdown(QWidget):
         self.bloques_codigo.clear()
         self.bloques_tabla.clear()
         self.streaming_browser = None
+        self._stream_pendiente = ""
+        self._stream_provisional = None
 
     def agregar_texto_streaming(self, texto):
-        """Añade texto sin reconstruir todo el Markdown."""
-
+        """Añade al documento provisional estable; el formato se aplica al terminar."""
         if not texto:
             return
-
         if self.streaming_browser is None:
             self.limpiar_contenido()
-
             navegador = QTextBrowser(self)
-
             navegador.setReadOnly(True)
             navegador.setOpenExternalLinks(False)
-
-            navegador.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse
-            )
-
-            navegador.setVerticalScrollBarPolicy(
-                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-            )
-
-            navegador.setHorizontalScrollBarPolicy(
-                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-            )
-
-            navegador.setSizePolicy(
-                QSizePolicy.Policy.Expanding,
-                QSizePolicy.Policy.Preferred
-            )
-
+            navegador.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            navegador.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            navegador.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            navegador.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             navegador.document().setDocumentMargin(4)
-
             self.streaming_browser = navegador
-
             self.layout_contenido.addWidget(navegador)
-
-        navegador = self.streaming_browser
-
-        cursor = navegador.textCursor()
-
-        cursor.movePosition(
-            QTextCursor.MoveOperation.End
-        )
-
+        cursor = QTextCursor(self.streaming_browser.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
         cursor.insertText(texto)
-
-        navegador.setTextCursor(cursor)
-
-        # Ajustar la altura sin recrear el navegador.
-        self.ajustar_fragmento(navegador)
+        self.ajustar_fragmento(self.streaming_browser)
 
     def formatear_tablas(self, html):
 
@@ -549,7 +542,7 @@ class MensajeMarkdown(QWidget):
                 '<table border="1" cellspacing="0" cellpadding="4" '
                 'width="100%" '
                 'style="width:100%; border-collapse:collapse; '
-                'table-layout:fixed; border:1px solid #cbd5e1;">',
+                'table-layout:fixed;">',
                 tabla,
                 count=1,
                 flags=re.IGNORECASE,
@@ -566,15 +559,8 @@ class MensajeMarkdown(QWidget):
                     if alineacion else ""
                 )
                 if etiqueta == "th":
-                    return (
-                        '<th bgcolor="#dbeafe" style="background-color:#dbeafe; '
-                        'color:#1e3a8a; font-weight:bold; '
-                        f'{alineacion_css}border:1px solid #bfdbfe; padding:4px;">'
-                    )
-                return (
-                    '<td bgcolor="#ffffff" style="background-color:#ffffff; '
-                    f'color:#334155; {alineacion_css}border:1px solid #e2e8f0; padding:4px;">'
-                )
+                    return f'<th style="font-weight:bold; {alineacion_css}padding:4px;">'
+                return f'<td style="{alineacion_css}padding:4px;">'
 
             tabla = re.sub(
                 r"<(th|td)\b[^>]*>", formatear_celda, tabla,
@@ -597,7 +583,7 @@ class MensajeMarkdown(QWidget):
 
         with performance.medir(self._perf_generacion, "markdown_html_ms"):
             html = markdown.markdown(
-                contenido,
+                normalizar_listas_inequivocas(contenido),
                 extensions=[
                     "tables",
                     "fenced_code",
@@ -637,7 +623,8 @@ class MensajeMarkdown(QWidget):
         navegador.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         navegador.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         navegador.document().setDocumentMargin(4)
-        navegador.setHtml(html)
+        configurar_documento(navegador)
+        navegador.setHtml(html_tipografico(html))
         self.layout_contenido.addWidget(navegador)
 
     def ajustar_fragmento(self, navegador):
@@ -660,8 +647,8 @@ class MensajeMarkdown(QWidget):
             altura
         )
 
-        navegador.setMinimumHeight(altura)
-        navegador.setMaximumHeight(altura)
+        if navegador.minimumHeight() != altura or navegador.maximumHeight() != altura:
+            navegador.setFixedHeight(altura)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -816,13 +803,13 @@ class ChatBubble(QWidget):
             0, 0, 0, 0
         )
 
-        contenedor.setSpacing(4)
+        contenedor.setSpacing(3)
         self.indicador_estado = QLabel()
-        self.indicador_estado.setStyleSheet('color: #777; font-size: 12px;')
+        self.indicador_estado.setStyleSheet('')
         self.indicador_estado.hide()
         self.aviso_generacion = QLabel()
         self.aviso_generacion.setWordWrap(True)
-        self.aviso_generacion.setStyleSheet('color: #777; font-size: 12px;')
+        self.aviso_generacion.setStyleSheet('')
         self.aviso_generacion.hide()
 
         # ==========================================
@@ -835,7 +822,7 @@ class ChatBubble(QWidget):
 
         icono = QLabel()
 
-        pixmap = QPixmap("assets/local_ai.png")
+        pixmap = QPixmap(str(ASSETS / "local_ai.png"))
 
         if not pixmap.isNull():
             icono.setPixmap(
@@ -858,6 +845,7 @@ class ChatBubble(QWidget):
         self.mensaje.setMinimumWidth(0)
 
         if self.role == "user":
+            self.mensaje.setObjectName("mensajeUsuario")
             self.mensaje.setMaximumWidth(750)
             self.mensaje.setSizePolicy(
                 QSizePolicy.Policy.Preferred,
@@ -881,58 +869,9 @@ class ChatBubble(QWidget):
                 Qt.AlignmentFlag.AlignRight
             )
 
-            nombre.setStyleSheet(
-                "color: #777; font-size: 12px; "
-                "font-weight: 600; padding-right: 4px;"
-            )
+            nombre.setStyleSheet('')
 
-            self.mensaje.setStyleSheet("""
-                QTextBrowser {
-                    background-color: #f8fafc;
-                    color: #1e293b;
-                    border: 1px solid #e2e8f0;
-                    border-radius: 12px;
-                    padding: 10px;
-                    font-size: 14px;
-                }
-
-                QTextBrowser a {
-                    color: #2563eb;
-                }
-
-                QTextBrowser pre {
-                    background-color: #1e293b;
-                    color: #f8fafc;
-                    padding: 10px;
-                    border-radius: 8px;
-                }
-
-                QTextBrowser code {
-                    font-family: monospace;
-                    color: #334155;
-                }
-
-                QTextBrowser table {
-                    border-collapse: collapse;
-                    margin-top: 8px;
-                    margin-bottom: 8px;
-                }
-
-                QTextBrowser th {
-                    background-color: #dbeafe;
-                    color: #1e3a8a;
-                    font-weight: bold;
-                    padding: 8px;
-                    border: 1px solid #bfdbfe;
-                }
-
-                QTextBrowser td {
-                    background-color: #ffffff;
-                    color: #334155;
-                    padding: 8px;
-                    border: 1px solid #e2e8f0;
-                }
-            """)
+            self.mensaje.setStyleSheet('')
 
             contenedor.addWidget(nombre)
             contenedor.addWidget(self.mensaje)
@@ -948,50 +887,9 @@ class ChatBubble(QWidget):
 
         else:
 
-            nombre.setStyleSheet(
-                "color: #666; font-size: 12px; "
-                "font-weight: 600; padding-left: 4px;"
-            )
+            nombre.setStyleSheet('')
 
-            self.mensaje.setStyleSheet("""
-                QTextBrowser {
-                    background-color: transparent;
-                    color: #222222;
-                    border: none;
-                    padding: 0px;
-                    font-size: 14px;
-                }
-
-                QTextBrowser a {
-                    color: #1769d2;
-                }
-
-                QTextBrowser pre {
-                    background-color: #252526;
-                    color: #f1f1f1;
-                    padding: 10px;
-                    border-radius: 6px;
-                }
-
-                QTextBrowser code {
-                    font-family: monospace;
-                }
-
-                QTextBrowser table {
-                    border-collapse: collapse;
-                }
-
-                QTextBrowser th {
-                    background-color: #d6d6d6;
-                    font-weight: bold;
-                }
-
-                QTextBrowser th,
-                QTextBrowser td {
-                    border: 1px solid #c5c5c5;
-                    padding: 5px;
-                }
-            """)
+            self.mensaje.setStyleSheet('QTextBrowser { background: transparent; border: none; }')
 
             # Encabezado del asistente.
             encabezado = QWidget()
@@ -1013,6 +911,11 @@ class ChatBubble(QWidget):
             contenedor.addWidget(self.mensaje)
             contenedor.addWidget(self.indicador_estado)
             contenedor.addWidget(self.aviso_generacion)
+            self.boton_copiar_respuesta = QPushButton('Copiar respuesta')
+            self.boton_copiar_respuesta.setToolTip('Copiar texto original de la respuesta')
+            self.boton_copiar_respuesta.clicked.connect(
+                lambda: QApplication.clipboard().setText(self.content))
+            contenedor.addWidget(self.boton_copiar_respuesta, 0, Qt.AlignmentFlag.AlignLeft)
 
             layout_principal.addLayout(contenedor, 1)
 

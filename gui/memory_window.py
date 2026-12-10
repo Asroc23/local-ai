@@ -82,7 +82,7 @@ class MemoryWindow(QMainWindow):
         # ==========================================
 
         titulo = QLabel(
-            "🧠  Memorias permanentes"
+            "Memorias permanentes"
         )
 
         titulo.setObjectName(
@@ -138,7 +138,7 @@ class MemoryWindow(QMainWindow):
         )
 
         boton_editar = QPushButton(
-            "✏️  Editar memoria"
+            "Editar memoria"
         )
 
         boton_editar.setObjectName(
@@ -146,7 +146,7 @@ class MemoryWindow(QMainWindow):
         )
 
         boton_eliminar = QPushButton(
-            "🗑️  Eliminar memoria"
+            "Eliminar memoria"
         )
 
         boton_eliminar.setObjectName(
@@ -169,83 +169,7 @@ class MemoryWindow(QMainWindow):
         # ESTILOS
         # ==========================================
 
-        contenedor.setStyleSheet(
-            """
-            #contenedor_memorias {
-                background-color: #ffffff;
-            }
-
-            #titulo_memorias {
-                color: #222222;
-                font-size: 22px;
-                font-weight: 600;
-            }
-
-            #descripcion_memorias {
-                color: #777777;
-                font-size: 14px;
-                padding-bottom: 4px;
-            }
-
-            #lista_memorias {
-                background-color: #f7f7f8;
-                border: 1px solid #e2e2e2;
-                border-radius: 12px;
-                padding: 8px;
-                outline: none;
-                font-size: 14px;
-                color: #333333;
-            }
-
-            #lista_memorias::item {
-                background-color: #ffffff;
-                border: 1px solid #e5e5e5;
-                border-radius: 10px;
-                padding: 12px;
-                margin: 2px 0px;
-            }
-
-            #lista_memorias::item:hover {
-                background-color: #f5f8ff;
-                border: 1px solid #d7e3ff;
-            }
-
-            #lista_memorias::item:selected {
-                background-color: #eaf1ff;
-                color: #1f5fc4;
-                border: 1px solid #cbdcff;
-            }
-
-            #boton_editar,
-            #boton_eliminar {
-                min-height: 40px;
-                border-radius: 9px;
-                padding: 0px 16px;
-                font-size: 14px;
-                font-weight: 600;
-            }
-
-            #boton_editar {
-                background-color: #eeeeef;
-                color: #333333;
-                border: 1px solid #dddddf;
-            }
-
-            #boton_editar:hover {
-                background-color: #e5e5e7;
-            }
-
-            #boton_eliminar {
-                background-color: #dc3545;
-                color: white;
-                border: none;
-            }
-
-            #boton_eliminar:hover {
-                background-color: #c82333;
-            }
-            """
-        )
+        contenedor.setStyleSheet('')
 
         self.setCentralWidget(
             contenedor
@@ -367,7 +291,7 @@ class MemoryWindow(QMainWindow):
         value = memoria[3]
 
         dialogo = ConfirmDialog(
-            "🗑️ Eliminar memoria",
+            "Eliminar memoria",
             "¿Quieres eliminar esta memoria?",
             f"Clave: {key}\n\n{value}\n\nEsta acción no se puede deshacer.",
             texto_confirmar="Eliminar",

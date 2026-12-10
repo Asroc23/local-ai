@@ -67,6 +67,21 @@ class StopTests(unittest.TestCase):
         self.assertTrue(self.w.boton_enviar.isEnabled())
         return self.w.worker
 
+    def test_error_de_recepcion_muestra_excepcion_y_causa(self):
+        from backend.lmstudio_errors import LMStudioError
+        async def flujo(_):
+            try:
+                raise ConnectionError('conexión rechazada')
+            except ConnectionError as exc:
+                raise LMStudioError('No se pudo conectar') from exc
+            yield ''
+        self.iniciar(flujo)
+        esperar(lambda: self.w._generacion_activa is None)
+        texto = self.w.burbuja_usuario_actual.aviso_generacion.text()
+        self.assertIn('LMStudioError: No se pudo conectar', texto)
+        self.assertIn('ConnectionError: conexión rechazada', texto)
+        self.assertTrue(self.w.entrada.isEnabled())
+
     def test_cancelacion_sin_texto_no_crea_asistente(self):
         listo = threading.Event()
         async def flujo(_):
@@ -84,7 +99,8 @@ class StopTests(unittest.TestCase):
         self.assertEqual(self.db.get_messages(self.cid), [('user', 'pregunta')])
         self.assertEqual(self.db.get_context_messages(self.cid), [])
         self.assertEqual(self.w.burbuja_usuario_actual.indicador_estado.text(), 'Generación detenida')
-        self.assertEqual(self.w.boton_enviar.text(), '➤')
+        self.assertEqual(self.w.boton_enviar.text(), '')
+        self.assertFalse(self.w.boton_enviar.icon().isNull())
         self.assertTrue(self.w.boton_enviar.isEnabled())
 
     def test_cancelacion_parcial_preserva_markdown_y_estado(self):

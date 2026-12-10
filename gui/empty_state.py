@@ -1,3 +1,4 @@
+from gui.theme import ASSETS
 # ==========================================
 # ESTADO VACÍO DEL CHAT
 # ==========================================
@@ -50,7 +51,7 @@ class EmptyState(QWidget):
         icono = QLabel()
 
         pixmap = QPixmap(
-            "assets/local_ai.png"
+            str(ASSETS / "local_ai.png")
         )
 
         pixmap = pixmap.scaled(
@@ -80,15 +81,7 @@ class EmptyState(QWidget):
             Qt.AlignmentFlag.AlignCenter
         )
 
-        titulo.setStyleSheet(
-            """
-            QLabel {
-                color: #333333;
-                font-size: 20px;
-                font-weight: 600;
-            }
-            """
-        )
+        titulo.setStyleSheet('')
 
         # ==========================================
         # DESCRIPCIÓN
@@ -103,14 +96,7 @@ class EmptyState(QWidget):
             Qt.AlignmentFlag.AlignCenter
         )
 
-        descripcion.setStyleSheet(
-            """
-            QLabel {
-                color: #777777;
-                font-size: 14px;
-            }
-            """
-        )
+        descripcion.setStyleSheet('')
 
         layout.addWidget(
             icono

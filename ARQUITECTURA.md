@@ -151,7 +151,15 @@ El cierre es diferido: descarta y comunica los trabajos pendientes, solicita can
 
 La suite anterior a UI.6.3 tenía 289 pruebas correctas; la suite final de UI.6.3.C.1 pasó 292 pruebas. La validación funcional UI.6.3.B fue aprobada por el usuario con 19/19 comprobaciones en el entorno temporal y LM Studio real con `nvidia-nemotron-3.5-bolt-e4b`. Las tres muestras de persistencia a escritura fueron 38.142, 30.489 y 37.162 ms, promedio 35.264 ms; en las tres se cumplió el objetivo orientativo de 200 ms. Son muestras de un entorno concreto, no un límite garantizado ni una medición del inicio de la siguiente inferencia. Los intervalos breves de un trabajo de resumen no prueban por sí mismos que haya ocurrido una inferencia de resumen.
 
-Durante la validación se observaron advertencias de Wayland y QPixmap. Quedan pendientes de investigación en UI.7; no se atribuye aquí una causa ni se presupone que afecten a la integridad.
+Durante la validación de UI.6 se observaron advertencias de Wayland y QPixmap. En UI.7 se corrigieron las rutas relativas de imágenes; la validación específica en Wayland permanece pendiente.
+
+### UI.7: interfaz y validación
+
+La GUI usa PySide6 con recursos SVG locales, temas claro y oscuro persistidos mediante QSettings y un compositor multilínea. El historial ofrece búsqueda, selección y acciones por conversación. El texto del streaming se agrega por lotes a un documento provisional estable; el Markdown enriquecido, los bloques de código y las tablas se aplican al finalizar. La copia de la respuesta conserva el texto original; los bloques de código y tablas tienen sus propias acciones de copia. La navegación y el seguimiento del final siguen las políticas de UI.6.
+
+La prueba aislada `venv/bin/python tools/validar_ui_aislada.py` crea datos y configuración temporales y utiliza un cliente simulado. Con `--lm-studio --host 172.16.0.40 --port 1234` usa el modelo `nvidia-nemotron-3.5-bolt-e4b`. La validación funcional real fue aprobada por el usuario en siete comprobaciones; también se verificaron respuesta, persistencia y disponibilidad de escritura en una base temporal. La suite de consolidación pasó 307 pruebas automatizadas.
+
+Limitaciones: el Markdown enriquecido se aplica al finalizar la generación; Wayland sigue pendiente de validación específica; y el ajuste tipográfico final, pese a las comprobaciones automáticas de tamaños y pesos de Qt y a las capturas aisladas de ambos temas, queda pendiente de comprobación visual por el usuario. No se ha iniciado UI.8.
 
 ### Auditoría funcional temporal
 

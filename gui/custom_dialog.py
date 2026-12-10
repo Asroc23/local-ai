@@ -92,15 +92,7 @@ class ConfirmDialog(QDialog):
             titulo
         )
 
-        etiqueta_titulo.setStyleSheet(
-            """
-            QLabel {
-                color: #222222;
-                font-size: 18px;
-                font-weight: 600;
-            }
-            """
-        )
+        etiqueta_titulo.setStyleSheet('')
 
         # ==========================================
         # MENSAJE
@@ -114,14 +106,7 @@ class ConfirmDialog(QDialog):
             True
         )
 
-        etiqueta_mensaje.setStyleSheet(
-            """
-            QLabel {
-                color: #444444;
-                font-size: 14px;
-            }
-            """
-        )
+        etiqueta_mensaje.setStyleSheet('')
 
         # ==========================================
         # DETALLE
@@ -135,15 +120,7 @@ class ConfirmDialog(QDialog):
             True
         )
 
-        etiqueta_detalle.setStyleSheet(
-            """
-            QLabel {
-                color: #777777;
-                font-size: 13px;
-                padding: 6px 0px;
-            }
-            """
-        )
+        etiqueta_detalle.setStyleSheet('')
 
         layout.addWidget(
             etiqueta_titulo
@@ -179,26 +156,7 @@ class ConfirmDialog(QDialog):
             38
         )
 
-        boton_cancelar.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #eeeeef;
-                color: #333333;
-                border: 1px solid #dddddf;
-                border-radius: 9px;
-                padding: 0px 16px;
-                font-size: 14px;
-            }
-
-            QPushButton:hover {
-                background-color: #e5e5e7;
-            }
-
-            QPushButton:pressed {
-                background-color: #dcdcdf;
-            }
-            """
-        )
+        boton_cancelar.setStyleSheet('')
 
         boton_confirmar = QPushButton(
             texto_confirmar
@@ -210,51 +168,11 @@ class ConfirmDialog(QDialog):
 
         if peligro:
 
-            boton_confirmar.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: #dc3545;
-                    color: white;
-                    border: none;
-                    border-radius: 9px;
-                    padding: 0px 16px;
-                    font-size: 14px;
-                    font-weight: 600;
-                }
-
-                QPushButton:hover {
-                    background-color: #c82333;
-                }
-
-                QPushButton:pressed {
-                    background-color: #b21f2d;
-                }
-                """
-            )
+            boton_confirmar.setStyleSheet('')
 
         else:
 
-            boton_confirmar.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: #2b7cff;
-                    color: white;
-                    border: none;
-                    border-radius: 9px;
-                    padding: 0px 16px;
-                    font-size: 14px;
-                    font-weight: 600;
-                }
-
-                QPushButton:hover {
-                    background-color: #1f6be0;
-                }
-
-                QPushButton:pressed {
-                    background-color: #1859bd;
-                }
-                """
-            )
+            boton_confirmar.setStyleSheet('')
 
         panel_botones.addWidget(
             boton_cancelar
@@ -305,7 +223,7 @@ class RenameDialog(QDialog):
         self.nombre = ""
 
         self.setWindowTitle(
-            "✏️ Renombrar conversación"
+            "Renombrar conversación"
         )
 
         self.setModal(
@@ -349,18 +267,10 @@ class RenameDialog(QDialog):
         # ==========================================
 
         titulo = QLabel(
-            "✏️ Renombrar conversación"
+            "Renombrar conversación"
         )
 
-        titulo.setStyleSheet(
-            """
-            QLabel {
-                color: #222222;
-                font-size: 18px;
-                font-weight: 600;
-            }
-            """
-        )
+        titulo.setStyleSheet('')
 
         # ==========================================
         # DESCRIPCIÓN
@@ -370,14 +280,7 @@ class RenameDialog(QDialog):
             "Cambia el nombre de esta conversación."
         )
 
-        descripcion.setStyleSheet(
-            """
-            QLabel {
-                color: #666666;
-                font-size: 14px;
-            }
-            """
-        )
+        descripcion.setStyleSheet('')
 
         # ==========================================
         # CAMPO DE TEXTO
@@ -395,23 +298,7 @@ class RenameDialog(QDialog):
             40
         )
 
-        self.entrada.setStyleSheet(
-            """
-            QLineEdit {
-                background-color: #f5f5f5;
-                color: #222222;
-                border: 1px solid #dddddd;
-                border-radius: 9px;
-                padding: 0px 12px;
-                font-size: 14px;
-            }
-
-            QLineEdit:focus {
-                border: 1px solid #2b7cff;
-                background-color: #ffffff;
-            }
-            """
-        )
+        self.entrada.setStyleSheet('')
 
         # ==========================================
         # BOTONES
@@ -433,26 +320,7 @@ class RenameDialog(QDialog):
             38
         )
 
-        boton_cancelar.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #eeeeef;
-                color: #333333;
-                border: 1px solid #dddddf;
-                border-radius: 9px;
-                padding: 0px 16px;
-                font-size: 14px;
-            }
-
-            QPushButton:hover {
-                background-color: #e5e5e7;
-            }
-
-            QPushButton:pressed {
-                background-color: #dcdcdf;
-            }
-            """
-        )
+        boton_cancelar.setStyleSheet('')
 
         boton_guardar = QPushButton(
             "Guardar"
@@ -462,27 +330,7 @@ class RenameDialog(QDialog):
             38
         )
 
-        boton_guardar.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #2b7cff;
-                color: white;
-                border: none;
-                border-radius: 9px;
-                padding: 0px 16px;
-                font-size: 14px;
-                font-weight: 600;
-            }
-
-            QPushButton:hover {
-                background-color: #1f6be0;
-            }
-
-            QPushButton:pressed {
-                background-color: #1859bd;
-            }
-            """
-        )
+        boton_guardar.setStyleSheet('')
 
         panel_botones.addWidget(
             boton_cancelar
@@ -570,7 +418,7 @@ class MemoryEditDialog(QDialog):
         self.importancia = importance
 
         self.setWindowTitle(
-            "🧠 Editar memoria"
+            "Editar memoria"
         )
 
         self.setModal(True)
@@ -614,31 +462,16 @@ class MemoryEditDialog(QDialog):
         )
 
         titulo = QLabel(
-            "🧠 Editar memoria"
+            "Editar memoria"
         )
 
-        titulo.setStyleSheet(
-            """
-            QLabel {
-                color: #222222;
-                font-size: 18px;
-                font-weight: 600;
-            }
-            """
-        )
+        titulo.setStyleSheet('')
 
         descripcion = QLabel(
             "Modifica la información que Local AI recuerda."
         )
 
-        descripcion.setStyleSheet(
-            """
-            QLabel {
-                color: #777777;
-                font-size: 13px;
-            }
-            """
-        )
+        descripcion.setStyleSheet('')
 
         # ==========================================
         # CATEGORÍA
@@ -741,21 +574,13 @@ class MemoryEditDialog(QDialog):
             }
         """
 
-        self.campo_categoria.setStyleSheet(
-            estilo_campo
-        )
+        self.campo_categoria.setStyleSheet('')
 
-        self.campo_clave.setStyleSheet(
-            estilo_campo
-        )
+        self.campo_clave.setStyleSheet('')
 
-        self.campo_valor.setStyleSheet(
-            estilo_campo
-        )
+        self.campo_valor.setStyleSheet('')
 
-        self.campo_importancia.setStyleSheet(
-            estilo_campo
-        )
+        self.campo_importancia.setStyleSheet('')
 
         # ==========================================
         # BOTONES
@@ -781,41 +606,9 @@ class MemoryEditDialog(QDialog):
             38
         )
 
-        boton_cancelar.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #eeeeef;
-                color: #333333;
-                border: 1px solid #dddddf;
-                border-radius: 8px;
-                padding: 0px 16px;
-                font-size: 14px;
-                font-weight: 600;
-            }
+        boton_cancelar.setStyleSheet('')
 
-            QPushButton:hover {
-                background-color: #e5e5e7;
-            }
-            """
-        )
-
-        boton_guardar.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #2b7cff;
-                color: white;
-                border: none;
-                border-radius: 8px;
-                padding: 0px 18px;
-                font-size: 14px;
-                font-weight: 600;
-            }
-
-            QPushButton:hover {
-                background-color: #2169d5;
-            }
-            """
-        )
+        boton_guardar.setStyleSheet('')
 
         botones.addWidget(
             boton_cancelar

@@ -14,8 +14,11 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QEvent,
+    QSettings,
+    QPropertyAnimation,
+    QEasingCurve,
 )
-from PySide6.QtGui import QRegion
+from PySide6.QtGui import QRegion, QIcon
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -34,8 +37,13 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QDialog,
     QFileDialog,
+    QMenu,
+    QStyle,
+    QStyleOptionViewItem,
 )
 
+from gui.composer import Composer
+from gui.theme import stylesheet, apply_theme, ASSETS, icon_for
 from gui.controller import GUIController
 from gui import performance
 from backend.generation_control import CONTROL_ACTUAL, ControlRecepcion, ResultadoGeneracion
@@ -66,6 +74,12 @@ SYSTEM_MESSAGE = {
 
 class DelegadoHistorial(QStyledItemDelegate):
     """Limita la anchura de cada elemento al área visible del historial."""
+
+    def paint(self, painter, option, index):
+        opcion = QStyleOptionViewItem(option)
+        self.initStyleOption(opcion, index)
+        opcion.text = ''
+        self.parent().style().drawControl(QStyle.ControlElement.CE_ItemViewItem, opcion, painter, self.parent())
 
     def sizeHint(self, option, index):
         tamano = super().sizeHint(option, index)
@@ -98,6 +112,7 @@ class ChatWorker(QThread):
         self.generacion_id = generacion_id
         self.conversation_id = conversation_id
         self.error_mensaje = None
+        self.error_detalle = None
         self.resultado = None
         self._fragmentos_recibidos = []
         self.solo_principal = False
@@ -161,6 +176,9 @@ class ChatWorker(QThread):
                         self.error_mensaje = error_persistencia
                     else:
                         self.error_mensaje = str(e)
+                        causa = e.__cause__
+                        self.error_detalle = (f'{type(e).__name__}: {e}' +
+                            (f' · Causa: {type(causa).__name__}: {causa}' if causa else ''))[:600]
                         estado = "completa" if self._control_recepcion.persistida else "error"
                         error_principal = str(e)  # Compatibilidad del campo histórico de diagnóstico.
                         if estado == 'completa':
@@ -397,7 +415,7 @@ class MainWindow(QMainWindow):
         )
 
         titulo = QLabel(
-            "🤖 Local AI DoDO"
+            "Local AI"
         )
 
         titulo.setObjectName(
@@ -405,7 +423,7 @@ class MainWindow(QMainWindow):
         )
 
         boton_nueva = QPushButton(
-            "🆕 Nueva conversación"
+            "Nueva conversación"
         )
 
         boton_nueva.setObjectName(
@@ -413,7 +431,7 @@ class MainWindow(QMainWindow):
         )
 
         boton_memorias = QPushButton(
-            "🧠  Memorias"
+            "Memorias"
         )
 
         boton_memorias.setObjectName("boton_secundario")
@@ -428,10 +446,10 @@ class MainWindow(QMainWindow):
             "historial"
         )
 
-        boton_eliminar = QPushButton("🗑️  Eliminar conversación")
+        boton_eliminar = QPushButton("Eliminar conversación")
         boton_eliminar.setObjectName("boton_secundario")
 
-        boton_renombrar = QPushButton("✏️  Renombrar conversación")
+        boton_renombrar = QPushButton("Renombrar conversación")
         boton_renombrar.setObjectName("boton_secundario")
 
         panel_lateral.addWidget(
@@ -442,21 +460,19 @@ class MainWindow(QMainWindow):
             boton_nueva
         )
 
-        panel_lateral.addWidget(
-            boton_memorias
-        )
 
         panel_lateral.addWidget(
             historial
         )
 
-        panel_lateral.addWidget(
-            boton_eliminar
-        )
-
-        panel_lateral.addWidget(
-            boton_renombrar
-        )
+        buscador = QLineEdit()
+        buscador.setPlaceholderText("Buscar conversaciones")
+        panel_lateral.insertWidget(2, buscador)
+        panel_lateral.addWidget(boton_memorias)
+        boton_tema = QPushButton("Cambiar tema")
+        panel_lateral.addWidget(boton_tema)
+        boton_eliminar.hide()
+        boton_renombrar.hide()
 
         panel_lateral_widget = QWidget()
 
@@ -464,98 +480,10 @@ class MainWindow(QMainWindow):
             panel_lateral
         )
 
-        panel_lateral_widget.setObjectName(
-            "panel_lateral"
-        )
+        panel_lateral_widget.setObjectName("panel_lateral")
+        panel_lateral_widget.setMinimumWidth(220)
+        panel_lateral_widget.setMaximumWidth(280)
 
-        panel_lateral_widget.setStyleSheet(
-            """
-            #panel_lateral {
-                background-color: #f7f7f8;
-                border-right: 1px solid #e2e2e2;
-            }
-
-            #titulo_lateral {
-                color: #222222;
-                font-size: 20px;
-                font-weight: bold;
-                padding: 6px 4px;
-                text-align: center;
-            }
-
-            #boton_nueva {
-                background-color: #2b7cff;
-                color: white;
-                border: none;
-                border-radius: 10px;
-                padding: 10px;
-                font-size: 14px;
-                font-weight: bold;
-            }
-
-            #boton_secundario {
-                background-color: #eeeeef;
-                color: #333333;
-                border: 1px solid #e2e2e3;
-                border-radius: 9px;
-                padding: 9px 12px;
-                text-align: left;
-                font-size: 14px;
-                font-weight: 500;
-                text-align: center;
-            }
-
-            #boton_secundario:hover {
-                background-color: #e5e5e7;
-                border: 1px solid #d8d8da;
-            }
-
-            #boton_secundario:pressed {
-                background-color: #dcdcdf;
-            }
-
-            #boton_nueva:hover {
-                background-color: #1f6be0;
-            }
-
-            #boton_nueva:pressed {
-                background-color: #1859bd;
-            }
-
-            #historial {
-                background-color: transparent;
-                border: none;
-                outline: none;
-                padding: 4px 0px;
-                font-size: 14px;
-                color: #333333;
-            }
-
-            #historial::item {
-                background-color: transparent;
-                padding: 10px 12px;
-                margin: 3px 0px;
-                border-radius: 9px;
-                border: 1px solid transparent;
-            }
-
-            #historial::item:hover {
-                background-color: #eeeeef;
-            }
-
-            #historial::item:selected {
-                background-color: #dfe9ff;
-                color: #1f5fc4;
-                border: 1px solid #cbdcff;
-                font-weight: 600;
-            }
-
-            #historial::item:selected:hover {
-                background-color: #dfe9ff;
-            }
-
-            """
-        )
         # ==========================================
         # PANEL DE CHAT
         # ==========================================
@@ -574,20 +502,7 @@ class MainWindow(QMainWindow):
         )
 
         titulo_chat = QLabel(
-            "💬  Conversación"
-        )
-
-        titulo_chat.setStyleSheet(
-            """
-            QLabel#titulo_chat {
-                background-color: #ffffff;
-                color: #222222;
-                border-bottom: 1px solid #e2e2e2;
-                padding: 14px 18px;
-                font-size: 16px;
-                font-weight: 600;
-            }
-            """
+            "Conversación"
         )
 
         titulo_chat.setObjectName(
@@ -639,48 +554,14 @@ class MainWindow(QMainWindow):
             contenedor_mensajes
         )
 
-        area_mensajes.setStyleSheet(
-            """
-            QScrollArea#area_mensajes {
-                background-color: #ffffff;
-                border: none;
-            }
-
-            QWidget#contenedor_mensajes {
-                background-color: #ffffff;
-            }
-            """
-        )
-
         # ==========================================
         # ENTRADA DE MENSAJE
         # ==========================================
 
-        entrada = QLineEdit()
+        entrada = Composer()
 
         entrada.setPlaceholderText(
             "Escribe un mensaje..."
-        )
-
-        entrada.setFixedHeight(
-            46
-        )
-
-        entrada.setStyleSheet(
-            """
-            QLineEdit {
-                background-color: #f5f5f5;
-                color: #222222;
-                border: 1px solid #dddddd;
-                border-radius: 20px;
-                padding: 0px 16px;
-                font-size: 14px;
-            }
-
-            QLineEdit:focus {
-                border: 1px solid #2b7cff;
-            }
-            """
         )
 
         entrada.returnPressed.connect(
@@ -692,7 +573,7 @@ class MainWindow(QMainWindow):
         # ==========================================
 
         boton_archivo = QPushButton(
-            "📎"
+            ""
         )
 
         boton_archivo.setFixedSize(
@@ -704,32 +585,12 @@ class MainWindow(QMainWindow):
             "Adjuntar archivo"
         )
 
-        boton_archivo.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #eeeeef;
-                color: #555555;
-                border: 1px solid #dddddf;
-                border-radius: 23px;
-                font-size: 20px;
-            }
-
-            QPushButton:hover {
-                background-color: #e5e5e7;
-            }
-
-            QPushButton:pressed {
-                background-color: #dcdcdf;
-            }
-            """
-        )
-
         # ==========================================
         # BOTÓN ENVIAR
         # ==========================================
 
         boton_enviar = QPushButton(
-            "➤"
+            ""
         )
 
         boton_enviar.setFixedSize(
@@ -741,31 +602,6 @@ class MainWindow(QMainWindow):
             "Enviar mensaje"
         )
         boton_enviar.setAccessibleName('Enviar mensaje')
-
-        boton_enviar.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #2b7cff;
-                color: white;
-                border: none;
-                border-radius: 23px;
-                font-size: 20px;
-                font-weight: bold;
-            }
-
-            QPushButton:hover {
-                background-color: #1f6be0;
-            }
-
-            QPushButton:pressed {
-                background-color: #1859bd;
-            }
-
-            QPushButton:disabled {
-                background-color: #aaaaaa;
-            }
-            """
-        )
 
         # ==========================================
         # PANEL DE ENTRADA
@@ -784,25 +620,48 @@ class MainWindow(QMainWindow):
             10
         )
 
-        panel_entrada.addWidget(
-            entrada
-        )
-
-        panel_entrada.addWidget(
-            boton_archivo
-        )
-
-        panel_entrada.addWidget(
-            boton_enviar
-        )
+        compositor = QWidget()
+        compositor.setObjectName('compositor')
+        contenido_compositor = QHBoxLayout(compositor)
+        contenido_compositor.setContentsMargins(6, 4, 6, 4)
+        contenido_compositor.setSpacing(4)
+        boton_archivo.setObjectName('adjuntar')
+        boton_enviar.setObjectName('enviar')
+        contenido_compositor.addWidget(boton_archivo, 0, Qt.AlignmentFlag.AlignBottom)
+        contenido_compositor.addWidget(entrada, 1)
+        contenido_compositor.addWidget(boton_enviar, 0, Qt.AlignmentFlag.AlignBottom)
+        panel_entrada.addWidget(compositor)
 
         # ==========================================
         # ARMAR PANEL DE CHAT
         # ==========================================
 
-        panel_chat.addWidget(
-            titulo_chat
-        )
+        encabezado_widget = QWidget()
+        encabezado_widget.setObjectName('encabezado_chat')
+        encabezado_widget.setFixedHeight(64)
+        encabezado = QHBoxLayout(encabezado_widget)
+        encabezado.setContentsMargins(16, 5, 16, 5)
+        boton_panel = QPushButton()
+        boton_panel.setObjectName('boton_panel')
+        boton_panel.setToolTip("Mostrar u ocultar barra lateral")
+        encabezado.addWidget(boton_panel)
+        titulos = QVBoxLayout()
+        titulos.setContentsMargins(0, 0, 0, 0)
+        titulos.setSpacing(1)
+        titulos.addWidget(titulo_chat)
+        cliente = getattr(getattr(self.controller, 'llm_service', None), 'client', None)
+        modelo = QLabel(str(getattr(cliente, 'model', 'Modelo no configurado')))
+        modelo.setObjectName('modelo_chat')
+        titulos.addWidget(modelo)
+        encabezado.addLayout(titulos)
+        encabezado.addStretch()
+        configuracion = QPushButton()
+        configuracion.setObjectName('configuracion')
+        configuracion.setToolTip("Configuración avanzada disponible en UI.8")
+        configuracion.setAccessibleName("Configuración avanzada disponible en UI.8")
+        configuracion.clicked.connect(lambda: self.statusBar().showMessage("Configuración avanzada disponible en UI.8", 5000))
+        encabezado.addWidget(configuracion)
+        panel_chat.addWidget(encabezado_widget)
 
         panel_chat.addWidget(
             area_mensajes
@@ -875,6 +734,30 @@ class MainWindow(QMainWindow):
         # GUARDAR REFERENCIAS
         # ==========================================
 
+        for boton, nombre in ((boton_nueva, 'plus'), (boton_memorias, 'memory'),
+                              (boton_tema, 'theme'), (boton_panel, 'menu'),
+                              (configuracion, 'settings'), (boton_archivo, 'attach'),
+                              (boton_enviar, 'send')):
+            boton.setProperty('local_ai_icon', nombre)
+            boton.setIcon(icon_for(nombre, 'claro'))
+        self.panel_lateral = panel_lateral_widget
+        self.titulo_chat = titulo_chat
+        self.buscador = buscador
+        self.settings = QSettings('Local AI', 'Local AI')
+        self.tema = self.settings.value('tema', 'claro')
+        if self.tema not in ('claro', 'oscuro'):
+            self.tema = 'claro'
+        self.aplicar_tema()
+        boton_tema.clicked.connect(self.cambiar_tema)
+        self._panel_abierto = True
+        self._animacion_panel = QPropertyAnimation(panel_lateral_widget, b'maximumWidth', self)
+        self._animacion_panel.setDuration(160)
+        self._animacion_panel.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._animacion_panel.finished.connect(self._fin_animacion_panel)
+        boton_panel.clicked.connect(self.alternar_panel)
+        buscador.textChanged.connect(self.filtrar_conversaciones)
+        historial.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        historial.customContextMenuRequested.connect(self.menu_conversacion)
         self.entrada = entrada
 
         self.area_mensajes = area_mensajes
@@ -901,6 +784,58 @@ class MainWindow(QMainWindow):
 
         self.boton_archivo = boton_archivo
 
+    def alternar_panel(self):
+        self._panel_abierto = not self._panel_abierto
+        self.panel_lateral.setMinimumWidth(0)
+        self._animacion_panel.stop()
+        if self._panel_abierto:
+            self.panel_lateral.show()
+        self._animacion_panel.setStartValue(self.panel_lateral.width())
+        self._animacion_panel.setEndValue(280 if self._panel_abierto else 0)
+        self._animacion_panel.start()
+
+    def _fin_animacion_panel(self):
+        if not self._panel_abierto:
+            self.panel_lateral.hide()
+
+    def aplicar_tema(self):
+        apply_theme(QApplication.instance(), self.tema)
+        self.settings.setValue('tema', self.tema)
+        self.settings.sync()
+
+    def cambiar_tema(self):
+        self.tema = 'oscuro' if self.tema == 'claro' else 'claro'
+        self.aplicar_tema()
+
+    def filtrar_conversaciones(self, texto):
+        for i in range(self.historial.count()):
+            item = self.historial.item(i)
+            item.setHidden(texto.casefold() not in item.text().casefold())
+
+    def menu_conversacion(self, posicion):
+        item = self.historial.itemAt(posicion)
+        if item is None or self._generacion_activa is not None:
+            return
+        self.menu_item(item)
+
+    def _abrir_item_historial(self, item):
+        if self._generacion_activa is None:
+            self.historial.setCurrentItem(item)
+            self.seleccionar_conversacion(item)
+
+    def menu_item(self, item):
+        if self._generacion_activa is not None:
+            return
+        self.historial.setCurrentItem(item)
+        menu = QMenu(self)
+        renombrar = menu.addAction('Renombrar')
+        eliminar = menu.addAction('Eliminar')
+        accion = menu.exec(self.historial.viewport().mapToGlobal(self.historial.visualItemRect(item).bottomRight()))
+        if accion == renombrar:
+            self.renombrar_conversacion()
+        elif accion == eliminar:
+            self.eliminar_conversacion()
+
     def _iniciar_navegacion(self):
         viewport = self.area_mensajes.viewport()
         self.boton_ir_final = QPushButton("↓", viewport)
@@ -909,12 +844,7 @@ class MainWindow(QMainWindow):
         self.boton_ir_final.setToolTip("Ir al final de la conversación")
         self.boton_ir_final.setAccessibleName("Ir al final de la conversación")
         self.boton_ir_final.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.boton_ir_final.setStyleSheet("""
-            QPushButton { background: #ffffff; color: #2b7cff;
-                border: 1px solid #cbd5e1; border-radius: 21px;
-                font-size: 22px; font-weight: bold; }
-            QPushButton:hover { background: #eaf2ff; }
-        """)
+        self.boton_ir_final.setObjectName('boton_ir_final')
         self.boton_ir_final.clicked.connect(self.ir_al_final)
         self.boton_ir_final.hide()
         viewport.installEventFilter(self)
@@ -1109,6 +1039,12 @@ class MainWindow(QMainWindow):
         # MOSTRAR USUARIO
         # ==========================================
 
+        for indice in range(self.layout_mensajes.count() - 1, -1, -1):
+            widget = self.layout_mensajes.itemAt(indice).widget()
+            if isinstance(widget, EmptyState):
+                self.layout_mensajes.removeWidget(widget)
+                widget.deleteLater()
+
         burbuja_usuario = ChatBubble(
             prompt,
             "user"
@@ -1283,6 +1219,7 @@ class MainWindow(QMainWindow):
 
         self._fragmentos_pendientes.append(texto)
         self._texto_respuesta += texto
+        self.burbuja_ia.content = self._texto_respuesta
 
     def actualizar_streaming(self):
         """Muestra los fragmentos acumulados en un solo lote."""
@@ -1372,10 +1309,12 @@ class MainWindow(QMainWindow):
         self._estado_generacion = estado
         boton = self.boton_enviar
         if estado == 'disponible':
-            boton.setText('➤')
+            boton.setText('')
+            boton.setIcon(icon_for('send', self.tema))
             boton.setToolTip('Enviar mensaje')
             boton.setAccessibleName('Enviar mensaje')
         else:
+            boton.setIcon(QIcon())
             boton.setText('…' if estado in ('deteniendo', 'finalizando') else '■')
             etiquetas = {'esperando': 'Detener generación', 'recibiendo': 'Detener generación',
                          'deteniendo': 'Deteniendo generación…', 'finalizando': 'Finalizando respuesta…'}
@@ -1465,6 +1404,8 @@ class MainWindow(QMainWindow):
                     destino = self.burbuja_usuario_actual
                 destino.establecer_estado_generacion(estado_indicador, resultado.categoria_error)
                 avisos = []
+                if resultado.estado == 'error' and getattr(worker, 'error_detalle', None):
+                    avisos.append(worker.error_detalle)
                 if resultado.error_persistencia:
                     avisos.append('No se pudo guardar la respuesta.')
                 elif resultado.texto and resultado.persistida and resultado.estado == 'error':
@@ -1617,6 +1558,7 @@ class MainWindow(QMainWindow):
                 if elemento.data(Qt.UserRole) == conversation_id:
 
                     self.historial.setCurrentRow(i)
+                    self.titulo_chat.setText(elemento.toolTip() or elemento.text())
 
                     break
 
@@ -1661,6 +1603,7 @@ class MainWindow(QMainWindow):
             if elemento.data(Qt.UserRole) == conversation_id:
 
                 self.historial.setCurrentRow(i)
+                self.titulo_chat.setText(elemento.toolTip() or elemento.text())
 
                 break
 
@@ -1695,6 +1638,26 @@ class MainWindow(QMainWindow):
                     conversation_id
                 )
                 elemento.setToolTip(titulo)
+                fila = QWidget()
+                fila.setStyleSheet('background: transparent;')
+                fila_layout = QHBoxLayout(fila)
+                fila_layout.setContentsMargins(8, 0, 4, 0)
+                etiqueta = QPushButton(titulo)
+                etiqueta.setObjectName('titulo_conversacion')
+                etiqueta.clicked.connect(lambda checked=False, item=elemento: self._abrir_item_historial(item))
+                fila_layout.addWidget(etiqueta, 1)
+                menu_boton = QPushButton()
+                menu_boton.setProperty('local_ai_icon', 'more')
+                menu_boton.setIcon(icon_for('more', self.tema))
+                menu_boton.setObjectName('menu_conversacion')
+                menu_boton.setFixedSize(30, 30)
+                menu_boton.setToolTip('Opciones de conversación')
+                menu_boton.setAccessibleName('Opciones de ' + titulo)
+                menu_boton.clicked.connect(lambda checked=False, item=elemento: self.menu_item(item))
+                fila_layout.addWidget(menu_boton)
+                elemento.setSizeHint(fila.sizeHint())
+                self.historial.setItemWidget(elemento, fila)
+            self.filtrar_conversaciones(self.buscador.text())
 
         except Exception as e:
 
@@ -1731,6 +1694,7 @@ class MainWindow(QMainWindow):
                 return
 
             self._reiniciar_navegacion()
+            self.titulo_chat.setText(item.toolTip() or item.text())
 
             # ==========================================
             # LIMPIAR MENSAJES
@@ -1897,7 +1861,7 @@ class MainWindow(QMainWindow):
         if item is None:
 
             dialogo = ConfirmDialog(
-                "💬 Conversación",
+                "Conversación",
                 "Selecciona una conversación primero.",
                 texto_confirmar="Entendido"
             )
@@ -1928,7 +1892,7 @@ class MainWindow(QMainWindow):
         # ==========================================
 
         dialogo = ConfirmDialog(
-            "🗑️ Eliminar conversación",
+            "Eliminar conversación",
             "¿Quieres eliminar esta conversación?",
             f"«{titulo}»\n\nEsta acción no se puede deshacer.",
             texto_confirmar="Eliminar",
@@ -2019,7 +1983,7 @@ class MainWindow(QMainWindow):
         if item is None:
 
             dialogo = ConfirmDialog(
-                "💬 Conversación",
+                "Conversación",
                 "Selecciona una conversación primero.",
                 texto_confirmar="Entendido"
             )
@@ -2098,9 +2062,13 @@ class MainWindow(QMainWindow):
 
                 return
 
-            item.setText(
-                f"💬  {nuevo_titulo}"
-            )
+            item.setText(f"💬  {nuevo_titulo}")
+            item.setToolTip(nuevo_titulo)
+            fila = self.historial.itemWidget(item)
+            if fila is not None:
+                fila.findChild(QPushButton, 'titulo_conversacion').setText(nuevo_titulo)
+            if conversation_id == self.controller.conversation_id:
+                self.titulo_chat.setText(nuevo_titulo)
 
         except Exception as e:
 
